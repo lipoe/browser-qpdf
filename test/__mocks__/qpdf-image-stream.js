@@ -21,6 +21,9 @@ export const mockWasm = {
     getPageCount: null,
     getPageInfo: null,
     getImagePaints: null,
+    filterContent: null,
+    removeUnreferencedResources: null,
+    removeDocumentParts: null,
     delete: null,
 };
 
@@ -57,6 +60,18 @@ class MockQpdfWasmWrapper {
         if (mockWasm.getImagePaints) return mockWasm.getImagePaints(index);
         return [];
     }
+    filterContent(preset) {
+        if (mockWasm.filterContent) return mockWasm.filterContent(preset);
+        return { pageStreams: 1, formStreams: 0, operatorsKept: 0, operatorsRemoved: 0 };
+    }
+    removeUnreferencedResources() {
+        if (mockWasm.removeUnreferencedResources) return mockWasm.removeUnreferencedResources();
+        return { success: true };
+    }
+    removeDocumentParts(parts) {
+        if (mockWasm.removeDocumentParts) return mockWasm.removeDocumentParts(parts);
+        return { success: true };
+    }
     replaceImageStream(objId, gen, data, metadata) {
         if (mockWasm.replaceImageStream) return mockWasm.replaceImageStream(objId, gen, data, metadata);
         return { success: true };
@@ -65,8 +80,8 @@ class MockQpdfWasmWrapper {
         if (mockWasm.isEncrypted) return mockWasm.isEncrypted();
         return false;
     }
-    writePdf(preserveEncryption) {
-        if (mockWasm.writePdf) return mockWasm.writePdf(preserveEncryption);
+    writePdf(preserveEncryption, compact) {
+        if (mockWasm.writePdf) return mockWasm.writePdf(preserveEncryption, compact);
         return new Uint8Array(0);
     }
     close() {

@@ -44,6 +44,12 @@ export const DOCUMENT_OPERATIONS: Record<keyof PdfDocument, Operation<PdfDocumen
             doc.replaceImageStream(objId as never, gen as never, data as never, metadata as never),
         validArgs: [1, 0, new Uint8Array(1)],
     },
+    filterContent: { call: (doc, [options]) => doc.filterContent(options as never), validArgs: [{ preset: 'text' }] },
+    removeUnreferencedResources: { call: (doc) => doc.removeUnreferencedResources(), validArgs: [] },
+    removeDocumentParts: {
+        call: (doc, [parts]) => doc.removeDocumentParts(parts as never),
+        validArgs: [['editorData', 'thumbnails']],
+    },
     isEncrypted: { call: (doc) => doc.isEncrypted(), validArgs: [] },
     writePdf: { call: (doc, [options]) => doc.writePdf(options as never), validArgs: [] },
     close: { call: (doc) => doc.close(), validArgs: [] },
@@ -95,10 +101,13 @@ export const anyArgument = fc.oneof(
     fc.boolean(),
     fc.constantFrom('', '/DCTDecode', 'DeviceRGB', 'false'),
     fc.constant(new Uint8Array([1, 2, 3])),
+    fc.constantFrom(['metadata'], ['structure', 'unknown'], [1], [], ['editorData', 'embeddedFiles']),
     fc.record(
         {
             recursive: fc.anything(),
             preserveEncryption: fc.anything(),
+            compact: fc.anything(),
+            preset: fc.oneof(fc.anything(), fc.constantFrom('text', 'image', '')),
             width: fc.oneof(fc.anything(), fc.integer({ min: -2, max: 20 })),
             height: fc.anything(),
             bitsPerComponent: fc.anything(),

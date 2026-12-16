@@ -822,6 +822,81 @@ function generatePaintUnreadableContent() {
   ]);
 }
 
+/**
+ * Content filter (filterContent preset 'text') and document parts
+ * (removeDocumentParts). The expected results are spelled out in
+ * test/integration/content-filter.test.ts.
+ *
+ * Page 1 (3) has two content streams (5, 6); a text object starts in the
+ * first and ends in the second. It holds every case of the preset: a painted
+ * path, a clipping path with and without a painted path inside, colour and
+ * graphics state, a shading, an inline image, marked content, text with all
+ * showing operators, form draws (Fm1 7) inside and outside q/Q, an image draw
+ * (Im1 9), a draw of a missing name and a W* clip. Fm1 draws text, a filled
+ * rectangle, Im1 and Fm2 (8). Fm2 has no /Resources: its Im1 resolves in the
+ * page's. Fm3 (11) is a resource of page 1 that is never drawn.
+ * Page 2 (10) draws Fm1 again, then text (literal, hex and escaped strings)
+ * and a stroked path.
+ *
+ * Document parts: /PieceInfo (12) on catalog, page 1 and Fm1; /Metadata on
+ * catalog (13) and Fm1 (19); /StructTreeRoot (14), /MarkInfo and page 1's
+ * /StructParents; /Thumb (18) on page 1; an embedded file (15, 21, 22).
+ */
+function generateContentFilter() {
+  const font = `/Font << /F1 ${ref(16)} >>`;
+  const pieceInfo = `/PieceInfo << /Illustrator << /LastModified (D:20260101) /Private ${ref(12)} >> >>`;
+  const page1Content = [
+    'q 1 0 0 RG 2 w 10 10 m 100 100 l S Q',
+    'q 0 0 200 200 re W n /DeviceRGB cs 0 0 1 sc 0 0 50 50 re f Q',
+    '0.5 g',
+    '/Sh1 sh',
+    'BI /W 1 /H 1 /CS /G /BPC 8 ID A EI',
+    '/P <</MCID 0>> BDC',
+    'BT /F1 12 Tf 100 700 Td (Hello) Tj',
+  ].join('\n');
+  const page1ContentContinued = [
+    '[(Wor) -250 (ld)] TJ ET EMC',
+    'q 2 0 0 2 0 0 cm /Fm1 Do Q',
+    '/Fm1 Do',
+    '/Im1 Do',
+    '/Missing Do',
+    '% a comment',
+    '1 0 0 1 0 0 cm 50 50 m 60 60 l 70 70 80 80 90 90 c h W* n',
+    "BT 0 Tr /F1 10 Tf 1 0 0 1 20 20 Tm (Clipped) Tj T* (next) ' ET",
+  ].join('\n');
+  return buildPdf([
+    `<< /Type /Catalog /Pages ${ref(2)} ${pieceInfo} /Metadata ${ref(13)} /StructTreeRoot ${ref(14)}` +
+      ` /MarkInfo << /Marked true >> /Names << /EmbeddedFiles ${ref(15)} >> >>`,
+    pages([3, 10]),
+    `<< /Type /Page /Parent ${ref(2)} /MediaBox [0 0 612 792] /Contents [${ref(5)} ${ref(6)}]` +
+      ` /Resources << ${font} /XObject << /Fm1 ${ref(7)} /Im1 ${ref(9)} /Fm3 ${ref(11)} >> /Shading << /Sh1 ${ref(17)} >> >>` +
+      ` /Thumb ${ref(18)} ${pieceInfo} /StructParents 0 >>`,
+    '<< /Type /StructElem >>', // 4: unused placeholder, keeps the numbering readable
+    contentStream(page1Content),
+    contentStream(page1ContentContinued),
+    formXObject(
+      `/BBox [0 0 100 100] /Resources << ${font} /XObject << /Fm2 ${ref(8)} /Im1 ${ref(9)} >> >> ${pieceInfo} /Metadata ${ref(19)}`,
+      'BT /F1 8 Tf (Form text) Tj ET 0 0 10 10 re f /Im1 Do /Fm2 Do'
+    ),
+    formXObject('/BBox [0 0 100 100]', 'BT /F1 6 Tf (Nested) Tj ET /Im1 Do'),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    page({ contents: 20, resources: `${font} /XObject << /Fm1 ${ref(7)} >>` }),
+    formXObject(`/BBox [0 0 100 100] /Resources << ${font} >>`, 'BT /F1 6 Tf (Unused) Tj ET'),
+    stream('', 'private editor data'),
+    stream('/Type /Metadata /Subtype /XML', '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>'),
+    '<< /Type /StructTreeRoot >>',
+    `<< /Names [(attachment.txt) ${ref(21)}] >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 1]' +
+      ' /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>',
+    stream(GRAY_IMAGE, GRAY_2X2),
+    stream('/Type /Metadata /Subtype /XML', '<x:xmpmeta xmlns:x="adobe:ns:meta/" form="Fm1"/>'),
+    contentStream('/Fm1 Do BT /F1 12 Tf (Page two) Tj <50616765> Tj (a\\)b\\051) Tj ET 0 0 m 10 10 l S'),
+    `<< /Type /Filespec /F (attachment.txt) /EF << /F ${ref(22)} >> >>`,
+    stream('/Type /EmbeddedFile', 'attached file'),
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -874,6 +949,7 @@ const fixtures = [
   { name: 'paint-malformed-operands.pdf', generate: generatePaintMalformedOperands },
   { name: 'paint-unreadable-forms.pdf', generate: generatePaintUnreadableForms },
   { name: 'paint-unreadable-content.pdf', generate: generatePaintUnreadableContent },
+  { name: 'content-filter.pdf', generate: generateContentFilter },
 ];
 
 for (const fixture of fixtures) {

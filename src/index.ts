@@ -2,7 +2,8 @@
  * @module @lipoe/browser-qpdf
  *
  * Browser-compatible WASM module exposing qpdf's library API for reading
- * and replacing PDF image streams, and for page facts and image paints.
+ * and replacing PDF image streams, for page facts and image paints, and for
+ * filtering content streams and removing what the display does not need.
  *
  * Usage:
  * ```typescript
@@ -22,7 +23,10 @@
  */
 
 import type {
+    ContentFilterOptions,
+    ContentFilterReport,
     CreateOptions,
+    DocumentPart,
     QpdfImageStreams,
     Result,
     PdfDocument,
@@ -65,6 +69,10 @@ export type {
     QpdfImageStreams,
     CreateOptions,
     WriteOptions,
+    ContentFilterPreset,
+    ContentFilterOptions,
+    ContentFilterReport,
+    DocumentPart,
 } from './types.js';
 
 // --- Calling the raw wrapper (error mapping: see errors.ts) ---
@@ -158,6 +166,38 @@ function validateWriteOptions(options?: WriteOptions): Result<never> | undefined
     if (options === undefined) return undefined;
     if (options.preserveEncryption !== undefined && typeof options.preserveEncryption !== 'boolean')
         return invalidInput('Invalid option: preserveEncryption must be a boolean');
+    if (options.compact !== undefined && typeof options.compact !== 'boolean')
+        return invalidInput('Invalid option: compact must be a boolean');
+    return undefined;
+}
+
+/** Every ContentFilterPreset; the C++ wrapper defines what each one keeps. */
+const CONTENT_FILTER_PRESETS: readonly string[] = ['text'] satisfies readonly ContentFilterOptions['preset'][];
+
+function validateContentFilterOptions(options: ContentFilterOptions): Result<never> | undefined {
+    if (options === null || typeof options !== 'object')
+        return invalidInput('Invalid options: must be an object with a preset');
+    const preset: unknown = options.preset;
+    if (typeof preset !== 'string' || !CONTENT_FILTER_PRESETS.includes(preset))
+        return invalidInput(`Invalid option: preset must be one of ${CONTENT_FILTER_PRESETS.join(', ')}`);
+    return undefined;
+}
+
+/** Every DocumentPart; the C++ wrapper defines which keys each one removes. */
+const DOCUMENT_PARTS: readonly string[] = [
+    'editorData',
+    'thumbnails',
+    'metadata',
+    'structure',
+    'embeddedFiles',
+] satisfies readonly DocumentPart[];
+
+function validateDocumentParts(parts: DocumentPart[]): Result<never> | undefined {
+    if (!Array.isArray(parts)) return invalidInput('Invalid parts: must be an array');
+    for (const part of parts as unknown[]) {
+        if (typeof part !== 'string' || !DOCUMENT_PARTS.includes(part))
+            return invalidInput(`Invalid part: must be one of ${DOCUMENT_PARTS.join(', ')}`);
+    }
     return undefined;
 }
 
@@ -375,6 +415,40 @@ export async function createQpdfImageStreams(
                     });
                 },
 
+                filterContent(options: ContentFilterOptions): Result<ContentFilterReport> {
+                    return withDocument(
+                        () =>
+                            validateContentFilterOptions(options) ??
+                            callRaw(
+                                () => wrapper.filterContent(options.preset),
+                                (value) => value as ContentFilterReport,
+                                'Failed to filter content'
+                            )
+                    );
+                },
+
+                removeUnreferencedResources(): Result<void> {
+                    return withDocument(() =>
+                        callRaw(
+                            () => wrapper.removeUnreferencedResources(),
+                            () => undefined,
+                            'Failed to remove unreferenced resources'
+                        )
+                    );
+                },
+
+                removeDocumentParts(parts: DocumentPart[]): Result<void> {
+                    return withDocument(
+                        () =>
+                            validateDocumentParts(parts) ??
+                            callRaw(
+                                () => wrapper.removeDocumentParts([...parts]),
+                                () => undefined,
+                                'Failed to remove document parts'
+                            )
+                    );
+                },
+
                 isEncrypted(): Result<boolean> {
                     return withDocument(() =>
                         callRaw(
@@ -390,8 +464,9 @@ export async function createQpdfImageStreams(
                         const invalid = validateWriteOptions(options);
                         if (invalid) return invalid;
                         const preserveEncryption = options?.preserveEncryption ?? true;
+                        const compact = options?.compact ?? false;
                         return callRaw(
-                            () => wrapper.writePdf(preserveEncryption),
+                            () => wrapper.writePdf(preserveEncryption, compact),
                             copyBytes,
                             'Failed to write PDF'
                         );

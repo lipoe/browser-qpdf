@@ -18,11 +18,14 @@ export interface RawWrapper {
     readImage(objId: number, gen: number): unknown;
     replaceImageStream(objId: number, gen: number, data: Uint8Array, metadata: unknown): RawStatus;
     isEncrypted(): unknown;
-    writePdf(preserveEncryption: boolean): unknown;
+    writePdf(preserveEncryption: boolean, compact: boolean): unknown;
     close(): void;
     getPageCount(): unknown;
     getPageInfo(index: number): unknown;
     getImagePaints(index: number): unknown;
+    filterContent(preset: string): unknown;
+    removeUnreferencedResources(): RawStatus;
+    removeDocumentParts(parts: string[]): RawStatus;
     /** Embind: frees the C++ object itself. */
     delete(): void;
 }

@@ -253,11 +253,67 @@ export interface WriteOptions {
      * to have been opened (with the user or owner password if needed).
      */
     preserveEncryption?: boolean;
+    /**
+     * Write as small as qpdf can without changing content (default: false):
+     * every stream compressed, objects packed into object streams (raises
+     * the PDF version to at least 1.5). Without it writePdf() behaves as in
+     * 0.4.0.
+     */
+    compact?: boolean;
 }
 
 /**
+ * Presets of PdfDocument.filterContent().
+ *
+ * - `text`: keeps what reading text needs. Kept operator categories
+ *   (ISO 32000-1, Table 51): text objects, text state, text positioning,
+ *   text showing, general and special graphics state, color, marked content,
+ *   compatibility. Path construction is kept only where the path ends in a
+ *   clipping operator (written as `W n`); `Do` is kept for form XObjects,
+ *   whose content is filtered in turn. Painted paths, images (XObjects and
+ *   inline), shadings and operators outside ISO 32000-1 are removed.
+ */
+export type ContentFilterPreset = 'text';
+
+/** Options for PdfDocument.filterContent(). */
+export interface ContentFilterOptions {
+    preset: ContentFilterPreset;
+}
+
+/** What PdfDocument.filterContent() did. */
+export interface ContentFilterReport {
+    /** Pages whose content was filtered (all pages) */
+    pageStreams: number;
+    /** Form XObjects whose content was filtered, each counted once however often it is drawn */
+    formStreams: number;
+    /** Operators kept, over all filtered streams (a dropped painting operator kept as `n` counts as kept) */
+    operatorsKept: number;
+    /** Operators removed, over all filtered streams (an inline image counts as one) */
+    operatorsRemoved: number;
+}
+
+/**
+ * Parts of a document that its display does not need, for
+ * PdfDocument.removeDocumentParts().
+ *
+ * - `editorData`: page-piece dictionaries (/PieceInfo) of the catalog, the
+ *   pages and form XObjects: private data of the writing application, e.g.
+ *   the whole .ai file Illustrator keeps with "Preserve Illustrator Editing
+ *   Capabilities"
+ * - `thumbnails`: page thumbnails (/Thumb)
+ * - `metadata`: XMP metadata streams (/Metadata) of the catalog, the pages
+ *   and form XObjects
+ * - `structure`: logical structure (/StructTreeRoot and /MarkInfo of the
+ *   catalog, /StructParents of the pages)
+ * - `embeddedFiles`: the embedded file name tree (/EmbeddedFiles in the
+ *   catalog's /Names); file attachment annotations are not touched
+ */
+export type DocumentPart = 'editorData' | 'thumbnails' | 'metadata' | 'structure' | 'embeddedFiles';
+
+/**
  * Handle to a loaded PDF document. Provides methods for image enumeration,
- * stream reading/replacement, page facts, image paints, PDF writing, and
+ * stream reading/replacement, page facts, image paints, content filtering,
+ * removal of unreferenced resources and document parts, PDF writing, and
  * resource cleanup.
  */
 export interface PdfDocument {
@@ -317,6 +373,37 @@ export interface PdfDocument {
         data: Uint8Array,
         metadata?: Partial<ImageMetadata>
     ): Result<void>;
+    /**
+     * Filter the content streams of every page, and of the form XObjects
+     * they draw, with a preset (see `ContentFilterPreset`). Each form
+     * XObject is filtered once however often it is drawn. The document is
+     * changed in place; writePdf() writes the result.
+     *
+     * Not touched: fonts (including Type 3 glyph procedures), tiling
+     * patterns, annotation appearances and everything outside content
+     * streams. Resources that no longer occur in the content stay until
+     * removeUnreferencedResources().
+     *
+     * All streams or none: fails with `INVALID_INPUT` and leaves the
+     * document unchanged when the content cannot be read reliably (a bad
+     * token, anything qpdf warns about) and when the preset is unknown.
+     */
+    filterContent(options: ContentFilterOptions): Result<ContentFilterReport>;
+    /**
+     * Remove fonts and XObjects that no content stream of a page, or of a
+     * form XObject it uses, refers to (qpdf's removeUnreferencedResources,
+     * after inherited resources are pushed to the pages). Where qpdf cannot
+     * be sure (unreadable content, a name it cannot resolve), it keeps the
+     * resources of that page; that is not an error. Other resource types
+     * (shadings, patterns, ...) are kept.
+     */
+    removeUnreferencedResources(): Result<void>;
+    /**
+     * Remove parts of the document that its display does not need (see
+     * `DocumentPart`). An empty list removes nothing; an unknown part fails
+     * with `INVALID_INPUT` and removes nothing.
+     */
+    removeDocumentParts(parts: DocumentPart[]): Result<void>;
     /**
      * Whether the loaded (source) PDF is encrypted. Reflects the input
      * document, not the output of writePdf().

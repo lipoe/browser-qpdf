@@ -13,6 +13,8 @@
  * 5. Write the modified PDF to a Uint8Array
  * 6. Explicit close() for memory management
  * 7. Report page facts and where each page paints its image XObjects
+ * 8. Filter content streams by operator category (presets), remove
+ *    unreferenced resources and parts the display does not need
  *
  * The wrapper catches all C++ exceptions at the boundary and returns
  * structured result objects {success, kind, error} to JavaScript.
@@ -28,6 +30,8 @@
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
+#include <qpdf/QPDFTokenizer.hh>
+#include <qpdf/Pl_Buffer.hh>
 #include <qpdf/Buffer.hh>
 #include <qpdf/QIntC.hh>
 #include <qpdf/QUtil.hh>
@@ -937,6 +941,393 @@ private:
     std::map<QPDFObjGen, std::vector<PaintOp>> formOps_;  // node-based: pointers into it stay valid
 };
 
+// --- Content filter ---
+//
+// Rewrites the content streams of the pages, and of the form XObjects they
+// draw, so that only the operators of chosen categories remain. The
+// categories are those of ISO 32000-1, Table 51 ("Operator categories"); a
+// preset names the categories it keeps and sets the few rules that are not a
+// plain keep or drop (clipping, form XObjects). Presets are the public
+// surface; which operator belongs to which category, and how a clipping path
+// or an inline image is recognised, stays in here.
+//
+// Each content stream runs once through qpdf's tokenizer (TokenFilter, via
+// filterContents / filterAsContents); kept tokens are written unchanged
+// (writeToken). A form XObject is filtered once however often it is drawn.
+// Fonts, Type 3 glyph procedures, tiling patterns and annotation appearances
+// are not content streams of pages or drawn forms and stay untouched.
+//
+// All streams are filtered before any is replaced: content that cannot be
+// read reliably (a bad token, anything qpdf warns about) fails the call and
+// leaves the document unchanged.
+
+enum class OpCategory {
+    GeneralGraphicsState,
+    SpecialGraphicsState,
+    PathConstruction,
+    PathPainting,
+    ClippingPaths,
+    TextObjects,
+    TextState,
+    TextPositioning,
+    TextShowing,
+    Type3Fonts,
+    Color,
+    ShadingPatterns,
+    InlineImages,
+    XObjects,
+    MarkedContent,
+    Compatibility,
+    Unknown,  // not an operator of ISO 32000-1
+};
+
+static OpCategory categoryOf(std::string const& op) {
+    using C = OpCategory;
+    static std::map<std::string, OpCategory> const table = {
+        {"w", C::GeneralGraphicsState}, {"J", C::GeneralGraphicsState}, {"j", C::GeneralGraphicsState},
+        {"M", C::GeneralGraphicsState}, {"d", C::GeneralGraphicsState}, {"ri", C::GeneralGraphicsState},
+        {"i", C::GeneralGraphicsState}, {"gs", C::GeneralGraphicsState},
+        {"q", C::SpecialGraphicsState}, {"Q", C::SpecialGraphicsState}, {"cm", C::SpecialGraphicsState},
+        {"m", C::PathConstruction}, {"l", C::PathConstruction}, {"c", C::PathConstruction},
+        {"v", C::PathConstruction}, {"y", C::PathConstruction}, {"h", C::PathConstruction},
+        {"re", C::PathConstruction},
+        {"S", C::PathPainting}, {"s", C::PathPainting}, {"f", C::PathPainting}, {"F", C::PathPainting},
+        {"f*", C::PathPainting}, {"B", C::PathPainting}, {"B*", C::PathPainting}, {"b", C::PathPainting},
+        {"b*", C::PathPainting}, {"n", C::PathPainting},
+        {"W", C::ClippingPaths}, {"W*", C::ClippingPaths},
+        {"BT", C::TextObjects}, {"ET", C::TextObjects},
+        {"Tc", C::TextState}, {"Tw", C::TextState}, {"Tz", C::TextState}, {"TL", C::TextState},
+        {"Tf", C::TextState}, {"Tr", C::TextState}, {"Ts", C::TextState},
+        {"Td", C::TextPositioning}, {"TD", C::TextPositioning}, {"Tm", C::TextPositioning},
+        {"T*", C::TextPositioning},
+        {"Tj", C::TextShowing}, {"TJ", C::TextShowing}, {"'", C::TextShowing}, {"\"", C::TextShowing},
+        {"d0", C::Type3Fonts}, {"d1", C::Type3Fonts},
+        {"CS", C::Color}, {"cs", C::Color}, {"SC", C::Color}, {"SCN", C::Color}, {"sc", C::Color},
+        {"scn", C::Color}, {"G", C::Color}, {"g", C::Color}, {"RG", C::Color}, {"rg", C::Color},
+        {"K", C::Color}, {"k", C::Color},
+        {"sh", C::ShadingPatterns},
+        {"BI", C::InlineImages}, {"ID", C::InlineImages}, {"EI", C::InlineImages},
+        {"Do", C::XObjects},
+        {"MP", C::MarkedContent}, {"DP", C::MarkedContent}, {"BMC", C::MarkedContent},
+        {"BDC", C::MarkedContent}, {"EMC", C::MarkedContent},
+        {"BX", C::Compatibility}, {"EX", C::Compatibility},
+    };
+    auto found = table.find(op);
+    return found == table.end() ? C::Unknown : found->second;
+}
+
+struct ContentFilterPreset {
+    std::set<OpCategory> keep;
+    // Path construction (when not kept itself) is kept where the path ends
+    // in a clipping operator: written as `<path> W n` (or `W* n`).
+    bool keepClipping;
+    // `Do` (when XObjects are not kept) is kept for form XObjects, whose
+    // content is filtered in turn; `Do` of anything else is dropped.
+    bool filterForms;
+};
+
+static std::optional<ContentFilterPreset> contentFilterPreset(std::string const& name) {
+    using C = OpCategory;
+    if (name == "text") {
+        // What reading text needs: text objects and the state they depend
+        // on, clipping (text outside it is hidden), form XObjects (they may
+        // contain text). Painted paths, images and shadings go.
+        return ContentFilterPreset{
+            {C::TextObjects, C::TextState, C::TextPositioning, C::TextShowing, C::GeneralGraphicsState,
+             C::SpecialGraphicsState, C::Color, C::MarkedContent, C::Compatibility},
+            true,
+            true,
+        };
+    }
+    return std::nullopt;
+}
+
+struct ContentFilterCounts {
+    size_t kept = 0;
+    size_t removed = 0;
+};
+
+// Filters one content stream. Form XObjects it keeps a `Do` for are
+// appended to `formsDrawn`; names resolve in `xobjects` (the /XObject
+// dictionary that applies to this stream, null if none).
+class CategoryFilter : public QPDFObjectHandle::TokenFilter {
+public:
+    CategoryFilter(ContentFilterPreset const& preset, QPDFObjectHandle xobjects,
+                   std::vector<QPDFObjectHandle>& formsDrawn, ContentFilterCounts& counts)
+        : preset_(preset), xobjects_(xobjects), formsDrawn_(formsDrawn), counts_(counts) {}
+
+    void handleToken(QPDFTokenizer::Token const& token) override {
+        auto const type = token.getType();
+        if (type == QPDFTokenizer::tt_space || type == QPDFTokenizer::tt_comment) {
+            return;
+        }
+        if (type == QPDFTokenizer::tt_bad) {
+            throw UnreadableContent("bad token: " + token.getErrorMessage());
+        }
+        if (inlineImage_) {
+            inlineImageTokens_.push_back(token);
+            if (token.isWord("EI")) {
+                endInlineImage();
+            }
+            return;
+        }
+        if (type != QPDFTokenizer::tt_word) {
+            operands_.push_back(token);
+            return;
+        }
+        handleOperator(token);
+    }
+
+    void handleEOF() override {
+        // Operands without an operator, an unfinished path or inline image
+        // paint nothing.
+        if (!path_.empty()) {
+            dropPath();
+        }
+        if (inlineImage_) {
+            ++counts_.removed;
+        }
+        operands_.clear();
+    }
+
+private:
+    struct Operation {
+        std::vector<QPDFTokenizer::Token> operands;
+        QPDFTokenizer::Token op;
+    };
+
+    bool keeps(OpCategory category) const {
+        return preset_.keep.count(category) > 0;
+    }
+
+    void handleOperator(QPDFTokenizer::Token const& token) {
+        std::string const& op = token.getValue();
+        OpCategory const category = categoryOf(op);
+
+        if (category == OpCategory::InlineImages && op == "BI") {
+            inlineImage_ = true;
+            inlineImageTokens_.assign(1, token);
+            operands_.clear();
+            return;
+        }
+
+        bool const pathsOnlyForClipping = preset_.keepClipping && !keeps(OpCategory::PathConstruction);
+        if (pathsOnlyForClipping && (category == OpCategory::PathConstruction || category == OpCategory::ClippingPaths)) {
+            if (category == OpCategory::ClippingPaths) {
+                clip_ = true;
+            }
+            path_.push_back({std::move(operands_), token});
+            operands_.clear();
+            return;
+        }
+        if (!path_.empty()) {
+            if (category == OpCategory::PathPainting && !keeps(OpCategory::PathPainting) && clip_) {
+                // The painting is dropped, the clipping it ends stays in effect.
+                for (Operation const& operation : path_) {
+                    emit(operation.operands, operation.op);
+                }
+                counts_.kept += path_.size() + 1;
+                write("n\n");
+                path_.clear();
+                clip_ = false;
+                operands_.clear();
+                return;
+            }
+            dropPath();
+        }
+
+        bool keep = keeps(category);
+        if (category == OpCategory::XObjects && !keep && preset_.filterForms) {
+            keep = keepFormDraw();
+        }
+        if (keep) {
+            emit(operands_, token);
+            ++counts_.kept;
+        } else {
+            ++counts_.removed;
+        }
+        operands_.clear();
+    }
+
+    // Whether a `Do` draws a form XObject; records the form if so.
+    bool keepFormDraw() {
+        if (operands_.size() != 1 || operands_[0].getType() != QPDFTokenizer::tt_name) {
+            return false;
+        }
+        QPDFObjectHandle xobject = xobjects_.getKeyIfDict(operands_[0].getValue());
+        if (!xobject.isFormXObject()) {
+            return false;
+        }
+        formsDrawn_.push_back(xobject);
+        return true;
+    }
+
+    void endInlineImage() {
+        inlineImage_ = false;
+        if (keeps(OpCategory::InlineImages)) {
+            for (size_t i = 0; i < inlineImageTokens_.size(); ++i) {
+                writeToken(inlineImageTokens_[i]);
+                write(i + 1 < inlineImageTokens_.size() ? " " : "\n");
+            }
+            ++counts_.kept;
+        } else {
+            ++counts_.removed;
+        }
+        inlineImageTokens_.clear();
+    }
+
+    void dropPath() {
+        counts_.removed += path_.size();
+        path_.clear();
+        clip_ = false;
+    }
+
+    void emit(std::vector<QPDFTokenizer::Token> const& operands, QPDFTokenizer::Token const& op) {
+        for (QPDFTokenizer::Token const& operand : operands) {
+            writeToken(operand);
+            write(" ");
+        }
+        writeToken(op);
+        write("\n");
+    }
+
+    ContentFilterPreset const& preset_;
+    QPDFObjectHandle xobjects_;
+    std::vector<QPDFObjectHandle>& formsDrawn_;
+    ContentFilterCounts& counts_;
+    std::vector<QPDFTokenizer::Token> operands_;
+    std::vector<Operation> path_;  // path construction awaiting its painting operator
+    bool clip_ = false;
+    bool inlineImage_ = false;
+    std::vector<QPDFTokenizer::Token> inlineImageTokens_;
+};
+
+// One filterContent call: reads every stream first (read), replaces them
+// afterwards (apply).
+class ContentFilterRun {
+public:
+    ContentFilterRun(QPDF& qpdf, ContentFilterPreset const& preset)
+        : qpdf_(qpdf), preset_(preset), pages_(QPDFPageDocumentHelper(qpdf).getAllPages()) {}
+
+    void read() {
+        for (QPDFPageObjectHelper& page : pages_) {
+            // A form without /Resources uses the page's (ISO 32000-1 §7.8.3),
+            // as in ImagePaintReader.
+            QPDFObjectHandle pageXObjects = page.getAttribute("/Resources", false).getKeyIfDict("/XObject");
+            std::vector<QPDFObjectHandle> drawn;
+            pageContents_.push_back(filtered(pageXObjects, drawn, [&](CategoryFilter& filter, Pipeline& out) {
+                page.filterContents(&filter, &out);
+            }));
+            // Worklist instead of recursion: form nesting stays off the small WASM call stack.
+            while (!drawn.empty()) {
+                QPDFObjectHandle form = drawn.back();
+                drawn.pop_back();
+                if (!formSeen_.insert(form.getObjGen()).second) {
+                    continue;
+                }
+                QPDFObjectHandle resources = form.getDict().getKey("/Resources");
+                QPDFObjectHandle xobjects = resources.isDictionary() ? resources.getKeyIfDict("/XObject") : pageXObjects;
+                std::string content = filtered(xobjects, drawn, [&](CategoryFilter& filter, Pipeline& out) {
+                    form.filterAsContents(&filter, &out);
+                });
+                formContents_.push_back({form, std::move(content)});
+            }
+        }
+    }
+
+    void apply() {
+        for (size_t i = 0; i < pages_.size(); ++i) {
+            pages_[i].getObjectHandle().replaceKey("/Contents", QPDFObjectHandle::newStream(&qpdf_, pageContents_[i]));
+        }
+        for (auto& [form, content] : formContents_) {
+            form.replaceStreamData(content, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+        }
+    }
+
+    val report() const {
+        val result = val::object();
+        result.set("pageStreams", static_cast<double>(pageContents_.size()));
+        result.set("formStreams", static_cast<double>(formContents_.size()));
+        result.set("operatorsKept", static_cast<double>(counts_.kept));
+        result.set("operatorsRemoved", static_cast<double>(counts_.removed));
+        return result;
+    }
+
+private:
+    template <typename Run>
+    std::string filtered(QPDFObjectHandle const& xobjects, std::vector<QPDFObjectHandle>& drawn, Run&& run) {
+        CategoryFilter filter(preset_, xobjects, drawn, counts_);
+        Pl_Buffer out("filtered content");
+        run(filter, out);
+        return out.getString();
+    }
+
+    QPDF& qpdf_;
+    ContentFilterPreset const& preset_;
+    std::vector<QPDFPageObjectHelper> pages_;
+    std::vector<std::string> pageContents_;
+    std::vector<std::pair<QPDFObjectHandle, std::string>> formContents_;
+    std::set<QPDFObjGen> formSeen_;
+    ContentFilterCounts counts_;
+};
+
+// --- Document parts ---
+//
+// Parts of a document that its display does not need, by the names the
+// public API uses. Which keys belong to a part is decided here only.
+
+static std::vector<std::string> const DOCUMENT_PARTS = {
+    "editorData", "thumbnails", "metadata", "structure", "embeddedFiles"};
+
+// The dictionaries a document part can occur in, collected once per call.
+struct PartHolders {
+    explicit PartHolders(QPDF& qpdf) : root(qpdf.getRoot()) {
+        for (QPDFPageObjectHelper& page : QPDFPageDocumentHelper(qpdf).getAllPages()) {
+            pages.push_back(page.getObjectHandle());
+        }
+        for (QPDFObjectHandle& obj : qpdf.getAllObjects()) {
+            if (obj.isFormXObject()) {
+                forms.push_back(obj.getDict());
+            }
+        }
+    }
+
+    QPDFObjectHandle root;
+    std::vector<QPDFObjectHandle> pages;
+    std::vector<QPDFObjectHandle> forms;  // stream dictionaries
+};
+
+static void removeKeyFrom(std::vector<QPDFObjectHandle>& dicts, char const* key) {
+    for (QPDFObjectHandle& dict : dicts) {
+        dict.removeKey(key);
+    }
+}
+
+static void removeDocumentPart(PartHolders& holders, std::string const& part) {
+    if (part == "editorData") {
+        // Page-piece dictionaries (ISO 32000-1 §14.5): private data of the
+        // application that wrote the file, e.g. Illustrator's whole .ai.
+        holders.root.removeKey("/PieceInfo");
+        removeKeyFrom(holders.pages, "/PieceInfo");
+        removeKeyFrom(holders.forms, "/PieceInfo");
+    } else if (part == "thumbnails") {
+        removeKeyFrom(holders.pages, "/Thumb");
+    } else if (part == "metadata") {
+        holders.root.removeKey("/Metadata");
+        removeKeyFrom(holders.pages, "/Metadata");
+        removeKeyFrom(holders.forms, "/Metadata");
+    } else if (part == "structure") {
+        holders.root.removeKey("/StructTreeRoot");
+        holders.root.removeKey("/MarkInfo");
+        removeKeyFrom(holders.pages, "/StructParents");
+    } else if (part == "embeddedFiles") {
+        QPDFObjectHandle names = holders.root.getKey("/Names");
+        if (names.isDictionary()) {
+            names.removeKey("/EmbeddedFiles");
+        }
+    }
+}
+
 // --- Main wrapper class ---
 
 class QpdfWasmWrapper {
@@ -1207,7 +1598,8 @@ public:
      * Write the (modified) PDF to a memory buffer.
      *
      * preserveEncryption=true keeps the source document's encryption
-     * (QPDFWriter default); false writes an unencrypted PDF.
+     * (QPDFWriter default); false writes an unencrypted PDF. compact=true
+     * compresses every stream and generates object streams.
      * Returns a typed_memory_view as Uint8Array that remains valid until
      * the next call that modifies outputBuffer_.
      *
@@ -1216,11 +1608,16 @@ public:
      * pointer remains valid until the caller copies it out (or until the next
      * call that overwrites outputBuffer_).
      */
-    val writePdf(bool preserveEncryption) {
+    val writePdf(bool preserveEncryption, bool compact) {
         return withDocument([&]() {
             QPDFWriter writer(*qpdf_);
             writer.setOutputMemory();
             writer.setPreserveEncryption(preserveEncryption);
+            if (compact) {
+                // Every stream compressed, objects packed into object streams
+                writer.setCompressStreams(true);
+                writer.setObjectStreamMode(qpdf_o_generate);
+            }
             // Use default decode level - QPDFWriter handles replaced streams correctly
             writer.write();
 
@@ -1329,6 +1726,78 @@ public:
         });
     }
 
+    /**
+     * Filter the content streams of every page, and of the form XObjects
+     * they draw (each once), with a preset (see "Content filter" above).
+     * Returns {pageStreams, formStreams, operatorsKept, operatorsRemoved}.
+     *
+     * All streams or none: content that cannot be read reliably (a bad
+     * token, anything qpdf warns about) fails with damaged_pdf and leaves
+     * the document unchanged. An unknown preset is invalid_argument.
+     */
+    val filterContent(std::string presetName) {
+        return withDocument([&]() {
+            std::optional<ContentFilterPreset> preset = contentFilterPreset(presetName);
+            if (!preset) {
+                return makeError("Unknown content filter preset: " + presetName, "invalid_argument");
+            }
+            ContentFilterRun run(*qpdf_, *preset);
+            size_t const warningsBefore = qpdf_->numWarnings();
+            try {
+                run.read();
+            } catch (std::runtime_error const& e) {
+                return makeError(std::string("Content cannot be read: ") + e.what(), "damaged_pdf");
+            }
+            if (qpdf_->numWarnings() > warningsBefore) {
+                // qpdf recovered from something in the content; what it skipped is unknown.
+                return makeError("Content cannot be read: " + std::string(qpdf_->getWarnings().at(warningsBefore).what()),
+                                 "damaged_pdf");
+            }
+            run.apply();
+            return run.report();
+        });
+    }
+
+    /**
+     * Remove fonts and XObjects that no content stream of a page, or of a
+     * form XObject it uses, refers to (qpdf's removeUnreferencedResources,
+     * after pushing inherited resources to the pages). Where qpdf cannot be
+     * sure (unreadable content, a name it cannot resolve), it keeps the
+     * resources of that page; that is not an error.
+     */
+    val removeUnreferencedResources() {
+        return withDocument([&]() {
+            QPDFPageDocumentHelper pages(*qpdf_);
+            pages.pushInheritedAttributesToPage();
+            pages.removeUnreferencedResources();
+            return makeSuccess();
+        });
+    }
+
+    /**
+     * Remove parts of the document that its display does not need, named as
+     * in DOCUMENT_PARTS (see "Document parts" above). An unknown name is
+     * invalid_argument and removes nothing.
+     */
+    val removeDocumentParts(val parts) {
+        return withDocument([&]() {
+            std::vector<std::string> names;
+            unsigned int const length = parts["length"].as<unsigned int>();
+            for (unsigned int i = 0; i < length; ++i) {
+                std::string name = parts[i].as<std::string>();
+                if (std::find(DOCUMENT_PARTS.begin(), DOCUMENT_PARTS.end(), name) == DOCUMENT_PARTS.end()) {
+                    return makeError("Unknown document part: " + name, "invalid_argument");
+                }
+                names.push_back(name);
+            }
+            PartHolders holders(*qpdf_);
+            for (std::string const& name : names) {
+                removeDocumentPart(holders, name);
+            }
+            return makeSuccess();
+        });
+    }
+
 private:
     static std::string notAStream(int objId, int generation) {
         return "Object " + std::to_string(objId) + " " + std::to_string(generation) + " is not a stream";
@@ -1430,5 +1899,8 @@ EMSCRIPTEN_BINDINGS(qpdf_wrapper) {
         .function("close", &QpdfWasmWrapper::close)
         .function("getPageCount", &QpdfWasmWrapper::getPageCount)
         .function("getPageInfo", &QpdfWasmWrapper::getPageInfo)
-        .function("getImagePaints", &QpdfWasmWrapper::getImagePaints);
+        .function("getImagePaints", &QpdfWasmWrapper::getImagePaints)
+        .function("filterContent", &QpdfWasmWrapper::filterContent)
+        .function("removeUnreferencedResources", &QpdfWasmWrapper::removeUnreferencedResources)
+        .function("removeDocumentParts", &QpdfWasmWrapper::removeDocumentParts);
 }

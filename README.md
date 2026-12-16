@@ -1,6 +1,7 @@
 # @lipoe/browser-qpdf
 
-Browser-compatible WASM module exposing qpdf's library API for reading and replacing PDF image streams.
+Browser-compatible WASM module exposing qpdf's library API for reading and replacing PDF image streams,
+and for reducing PDFs to the content a task needs (content filter presets).
 
 ## Features
 
@@ -20,7 +21,13 @@ Browser-compatible WASM module exposing qpdf's library API for reading and repla
   (`decodeSamples`, `applySoftMask`, `toImageBitmap`)
 - Read decoded or raw image stream data (0.1.0 routes, unchanged)
 - Replace image streams with new content and metadata
-- Write modified PDFs back to `Uint8Array`
+- Content filter (`filterContent`): rewrite the content streams of pages and drawn form
+  XObjects with a preset that keeps chosen operator categories (ISO 32000-1, Table 51);
+  preset `text` keeps what reading text needs
+- Remove unreferenced fonts and XObjects (`removeUnreferencedResources`) and parts the
+  display does not need (`removeDocumentParts`: editor data, thumbnails, metadata,
+  structure, embedded files)
+- Write modified PDFs back to `Uint8Array`, optionally compact (`compact`: object streams)
 - No filesystem dependencies — works in browsers, web workers and Node >= 18 (random data comes from `crypto.getRandomValues`)
 
 ## Why this package?
@@ -199,6 +206,26 @@ function decryptPdf(bytes: Uint8Array, password: string): Result<Uint8Array> {
 ```
 
 `doc.isEncrypted()` tells whether the loaded source PDF is encrypted.
+
+### Reducing a PDF to its text content
+
+To hand a PDF to a text reader without its paths, images and editor data
+(e.g. to sort or analyse it on a server), filter the content, remove what is
+no longer referenced and write compact:
+
+```typescript
+const doc = qpdf.loadPdf(bytes);
+if (doc.ok) {
+    doc.value.filterContent({ preset: 'text' });       // Result<ContentFilterReport>
+    doc.value.removeUnreferencedResources();
+    doc.value.removeDocumentParts(['editorData', 'thumbnails', 'metadata', 'structure', 'embeddedFiles']);
+    const reduced = doc.value.writePdf({ preserveEncryption: false, compact: true });
+    doc.value.close();
+}
+```
+
+The text keeps its fonts, positions and clipping, so a reader extracts the
+same words from the reduced PDF as from the original.
 
 ### Custom WASM location
 
@@ -490,6 +517,58 @@ Metadata fields (all optional):
 Both `filter` and `colorSpace` accept values with or without a leading `/` — the library normalizes automatically.
 Other values (wrong type, `0`, empty names, out of range) fail with `INVALID_INPUT`.
 
+### `PdfDocument.filterContent(options): Result<ContentFilterReport>`
+
+Since 0.5.0. Filter the content streams of every page, and of the form
+XObjects they draw, with a preset. The document is changed in place;
+`writePdf()` writes the result. Each form XObject is filtered once however
+often it is drawn.
+
+Presets (`options.preset`):
+- `'text'` — keeps what reading text needs. Kept operator categories
+  (ISO 32000-1, Table 51): text objects, text state, text positioning, text
+  showing, general and special graphics state, colour, marked content,
+  compatibility. Path construction is kept only where the path ends in a
+  clipping operator (written as `W n` / `W* n`); `Do` is kept for form
+  XObjects, whose content is filtered in turn. Painted paths, images (XObjects
+  and inline), shadings and operators outside ISO 32000-1 are removed.
+
+`ContentFilterReport`: `{ pageStreams, formStreams, operatorsKept, operatorsRemoved }`.
+
+Contract:
+- Kept tokens are written as in the source (strings, names, numbers), one
+  operator per line.
+- Not touched: fonts (including Type 3 glyph procedures), tiling patterns,
+  annotation appearances, everything outside content streams. Resources the
+  filtered content no longer uses stay until `removeUnreferencedResources()`.
+- All streams or none: `INVALID_INPUT`, document unchanged, when the content
+  cannot be read reliably (a bad token, anything qpdf warns about) or the
+  preset is unknown.
+
+### `PdfDocument.removeUnreferencedResources(): Result<void>`
+
+Since 0.5.0. Remove fonts and XObjects that no content stream of a page, or of
+a form XObject it uses, refers to: qpdf's `removeUnreferencedResources`, after
+inherited resources are pushed to the pages. Where qpdf cannot be sure
+(unreadable content, a name it cannot resolve) it keeps that page's resources;
+that is not an error. Other resource types (shadings, patterns, ...) are kept.
+
+### `PdfDocument.removeDocumentParts(parts): Result<void>`
+
+Since 0.5.0. Remove parts of the document that its display does not need:
+- `'editorData'` — page-piece dictionaries (`/PieceInfo`) of the catalog,
+  pages and form XObjects, e.g. the whole .ai file Illustrator keeps with
+  "Preserve Illustrator Editing Capabilities"
+- `'thumbnails'` — page thumbnails (`/Thumb`)
+- `'metadata'` — XMP metadata (`/Metadata`) of the catalog, pages and form XObjects
+- `'structure'` — `/StructTreeRoot` and `/MarkInfo` of the catalog, `/StructParents` of the pages
+- `'embeddedFiles'` — the embedded file name tree (`/EmbeddedFiles` in `/Names`);
+  file attachment annotations are not touched
+
+Objects only these entries referred to are left out by `writePdf()`. An empty
+list removes nothing; an unknown part fails with `INVALID_INPUT` and removes
+nothing.
+
 ### `PdfDocument.isEncrypted(): Result<boolean>`
 
 Whether the loaded source PDF is encrypted (not the output of `writePdf`).
@@ -501,6 +580,9 @@ Serialize the (possibly modified) PDF to a new `Uint8Array`.
 Options:
 - `preserveEncryption` (default `true`) — keep the encryption of the source PDF.
   `false` writes an unencrypted PDF.
+- `compact` (default `false`, since 0.5.0) — compress every stream and pack
+  objects into object streams (PDF version at least 1.5). Without it, writing
+  behaves as in 0.4.0 (object streams of the source are kept, none are added).
 
 Like qpdf's default, writing renumbers objects and compresses previously
 unfiltered streams with `FlateDecode`; image pixel data is unchanged.

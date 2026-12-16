@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+Additive to 0.4.0: every existing field and method keeps its type and value.
+Widens the package from image streams to reducing a PDF to the content a task
+needs. The PDF knowledge (operator categories, clipping, inline images, which
+keys make up a document part) stays inside; the API names intents.
+
+### Added
+- `PdfDocument.filterContent({ preset }): Result<ContentFilterReport>`: rewrites
+  the content streams of every page and of the form XObjects they draw (each
+  once) through qpdf's token filter, keeping the operator categories of a
+  preset (ISO 32000-1, Table 51). Preset `'text'`: text objects, text state,
+  positioning and showing, graphics state, colour, marked content,
+  compatibility; clipping paths (as `W n`); `Do` of form XObjects. Painted
+  paths, images, inline images and shadings are removed. Exported types
+  `ContentFilterPreset`, `ContentFilterOptions`, `ContentFilterReport`.
+- `PdfDocument.removeUnreferencedResources(): Result<void>`: qpdf's
+  `removeUnreferencedResources` (fonts and XObjects), after pushing inherited
+  resources to the pages.
+- `PdfDocument.removeDocumentParts(parts): Result<void>`: removes editor data
+  (`/PieceInfo`), thumbnails, XMP metadata, logical structure and embedded
+  files. Exported type `DocumentPart`.
+- `WriteOptions.compact`: compressed streams and object streams.
+
+### Contract of `filterContent`
+- All streams or none: `INVALID_INPUT` and the document unchanged when the
+  content cannot be read reliably (a bad token, anything qpdf warns about), as
+  `getImagePaints` does, or when the preset is unknown.
+- Kept tokens are written as in the source, one operator per line.
+- Fonts, Type 3 glyph procedures, tiling patterns and annotation appearances
+  are not touched.
+
+### Measured
+- On three synthetic sewing pattern PDFs (instructions with photos 53 MB, A0
+  vector sheet 6.8 MB, A4 sheet of 30 tiles drawing one form 4.5 MB) the
+  reduced PDFs are 79, 41 and 48 KB, and a PDFBox-based text reader extracts
+  the identical words (text, page, position, size, rotation) from original
+  and reduced file. Reducing takes 1.2 to 1.8 s in Node (WASM, `-Os`).
+
+### Known limitations
+- `removeUnreferencedResources` removes fonts and XObjects only (qpdf's
+  scope); unused shadings and patterns stay.
+- Text that only a tiling pattern or an annotation appearance shows is kept as
+  it is (not filtered, not removed).
+
 ## 0.4.0 (unreleased)
 
 Additive to 0.3.1: every existing field and method keeps its type and value.
