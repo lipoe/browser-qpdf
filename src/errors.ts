@@ -11,8 +11,8 @@
  * All public error codes. `ErrorCode` is derived from this list, so the type,
  * runtime checks and tests cannot drift apart.
  *
- * - `PASSWORD_REQUIRED`: `loadPdf` was called on a PDF that needs a password to open
- * - `INVALID_PASSWORD`: `loadPdfWithPassword` was called with a password that does not open the PDF
+ * - `PASSWORD_REQUIRED`: `loadPdf` was called without a password on a PDF that needs one to open
+ * - `INVALID_PASSWORD`: `loadPdf` was called with a password that does not open the PDF
  * - `INVALID_INPUT`: invalid arguments (wrong type, size limit, object IDs, metadata)
  *   or data that cannot be read as a PDF
  * - `DISPOSED`: the document was already closed
@@ -54,15 +54,15 @@ export interface RawError {
 }
 
 /** Which public operation produced a raw error; decides how password errors are reported. */
-export type ErrorContext = 'loadPdf' | 'loadPdfWithPassword' | 'document';
+export type ErrorContext = 'load' | 'loadWithPassword' | 'document';
 
 /**
  * Code for a password error, by operation: only the load operations involve a
  * password chosen by the caller.
  */
 const PASSWORD_CODE_BY_CONTEXT = {
-    loadPdf: 'PASSWORD_REQUIRED',
-    loadPdfWithPassword: 'INVALID_PASSWORD',
+    load: 'PASSWORD_REQUIRED',
+    loadWithPassword: 'INVALID_PASSWORD',
     document: 'UNKNOWN',
 } as const satisfies Record<ErrorContext, ErrorCode>;
 

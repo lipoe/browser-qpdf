@@ -3,16 +3,16 @@
  *
  * This mock exposes a configurable MockQpdfWasmWrapper class whose methods
  * can be controlled via the exported `mockWasm` object. Tests import `mockWasm`
- * to set up return values and assertions.
+ * to set up return values and assertions. The methods mirror RawWrapper
+ * (src/raw.ts): settings arrive as one options object.
  */
 
 /** Mock function references - tests configure these to control behavior */
 export const mockWasm = {
     loadPdf: null,
-    loadPdfWithPassword: null,
     getImages: null,
-    getImageStreamData: null,
-    getRawImageStreamData: null,
+    getStreamData: null,
+    getRawStreamData: null,
     readImage: null,
     replaceImageStream: null,
     isEncrypted: null,
@@ -21,28 +21,27 @@ export const mockWasm = {
     getPageCount: null,
     getPageInfo: null,
     getImagePaints: null,
+    filterContent: null,
+    removeUnreferencedResources: null,
+    removeDocumentParts: null,
     delete: null,
 };
 
 class MockQpdfWasmWrapper {
-    loadPdf(data) {
-        if (mockWasm.loadPdf) return mockWasm.loadPdf(data);
+    loadPdf(data, options) {
+        if (mockWasm.loadPdf) return mockWasm.loadPdf(data, options);
         return { success: true };
     }
-    loadPdfWithPassword(data, password) {
-        if (mockWasm.loadPdfWithPassword) return mockWasm.loadPdfWithPassword(data, password);
-        return { success: true };
-    }
-    getImages(recursive) {
-        if (mockWasm.getImages) return mockWasm.getImages(recursive);
+    getImages(options) {
+        if (mockWasm.getImages) return mockWasm.getImages(options);
         return [];
     }
-    getImageStreamData(objId, gen) {
-        if (mockWasm.getImageStreamData) return mockWasm.getImageStreamData(objId, gen);
+    getStreamData(objId, gen, options) {
+        if (mockWasm.getStreamData) return mockWasm.getStreamData(objId, gen, options);
         return new Uint8Array(0);
     }
-    getRawImageStreamData(objId, gen) {
-        if (mockWasm.getRawImageStreamData) return mockWasm.getRawImageStreamData(objId, gen);
+    getRawStreamData(objId, gen) {
+        if (mockWasm.getRawStreamData) return mockWasm.getRawStreamData(objId, gen);
         return new Uint8Array(0);
     }
     readImage(objId, gen) {
@@ -57,6 +56,18 @@ class MockQpdfWasmWrapper {
         if (mockWasm.getImagePaints) return mockWasm.getImagePaints(index);
         return [];
     }
+    filterContent(options) {
+        if (mockWasm.filterContent) return mockWasm.filterContent(options);
+        return { pageStreams: 1, formStreams: 0, operatorsKept: 0, operatorsRemoved: 0 };
+    }
+    removeUnreferencedResources() {
+        if (mockWasm.removeUnreferencedResources) return mockWasm.removeUnreferencedResources();
+        return { success: true };
+    }
+    removeDocumentParts(parts) {
+        if (mockWasm.removeDocumentParts) return mockWasm.removeDocumentParts(parts);
+        return { success: true };
+    }
     replaceImageStream(objId, gen, data, metadata) {
         if (mockWasm.replaceImageStream) return mockWasm.replaceImageStream(objId, gen, data, metadata);
         return { success: true };
@@ -65,8 +76,8 @@ class MockQpdfWasmWrapper {
         if (mockWasm.isEncrypted) return mockWasm.isEncrypted();
         return false;
     }
-    writePdf(preserveEncryption) {
-        if (mockWasm.writePdf) return mockWasm.writePdf(preserveEncryption);
+    writePdf(options) {
+        if (mockWasm.writePdf) return mockWasm.writePdf(options);
         return new Uint8Array(0);
     }
     close() {

@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+Additive to 0.4.0: every existing field and method keeps its type and value.
+Widens the package from image streams to reducing a PDF to the content a task
+needs. The PDF knowledge (operator categories, clipping, inline images, which
+keys make up a document part) stays inside; the API names intents.
+
+### Added
+- `PdfDocument.filterContent({ preset }): Result<ContentFilterReport>`: rewrites
+  the content streams of every page and of the form XObjects they draw (each
+  once) through qpdf's token filter, keeping the operator categories of a
+  preset (ISO 32000-1, Table 51). Preset `'text'`: text objects, text state,
+  positioning and showing, graphics state, colour, marked content,
+  compatibility; clipping paths (as `W n`); `Do` of form XObjects. Painted
+  paths, images, inline images and shadings are removed. Exported types
+  `ContentFilterPreset`, `ContentFilterOptions`, `ContentFilterReport`.
+- `PdfDocument.removeUnreferencedResources(): Result<void>`: qpdf's
+  `removeUnreferencedResources` (fonts and XObjects), after pushing inherited
+  resources to the pages.
+- `PdfDocument.removeDocumentParts(parts): Result<void>`: removes editor data
+  (`/PieceInfo`), thumbnails, XMP metadata, logical structure and embedded
+  files. Exported type `DocumentPart`.
+- `writePdf` takes qpdf's `QPDFWriter` settings by name: `compressStreams`
+  (`setCompressStreams`) and `objectStreams` (`setObjectStreamMode`:
+  `'preserve'`, `'disable'`, `'generate'`), next to `preserveEncryption`. An
+  option left out keeps qpdf's default. Exported type `ObjectStreamMode`.
+- `QpdfImageStreams.loadPdf(data, { password })`: one load with qpdf's
+  password option. Exported type `LoadOptions`.
+- `PdfDocument.getStreamData(objId, generation, { decodeLevel })`:
+  `QPDFObjectHandle::getStreamData` at a qpdf decode level (`'generalized'`,
+  `'specialized'`, `'all'`; default `'generalized'`) for any stream. qpdf's
+  level `none` is not offered: `getStreamData` fails there for every stream;
+  `getRawStreamData` returns the stored bytes. Exported types `DecodeLevel`,
+  `StreamDataOptions`.
+- `PdfDocument.getRawStreamData(objId, generation)`:
+  `QPDFObjectHandle::getRawStreamData`.
+- Exported type `ImagesOptions` (the options of `getImages`, unchanged).
+
+### Deprecated (frozen, unchanged behaviour)
+- `loadPdfWithPassword(data, password)`: same as `loadPdf(data, { password })`.
+- `getImageStreamData(objId, generation)`: same as
+  `getStreamData(objId, generation, { decodeLevel: 'all' })`.
+- `getRawImageStreamData(objId, generation)`: same as
+  `getRawStreamData(objId, generation)`.
+
+Each only delegates to its replacement; none has a wrapper method of its own.
+
+### Options at the wrapper boundary
+- Settings cross into the C++ wrapper as one options object per call, named as
+  in qpdf, with exactly the keys the caller set. No positional flags, no
+  placeholder values (`replaceImageStream` metadata used to send `0` and `''`
+  for "keep"), no defaults filled in on the way. The wrapper rejects unknown
+  keys and values (`invalid_argument`), also when the TypeScript layer is
+  bypassed.
+- `test/unit/wrapper-boundary.test.ts` enforces it: parameter types of the
+  public API, of `RawWrapper` and of the bound C++ methods (the list of part
+  names of `removeDocumentParts` is the one named exception); the same keys
+  and allowed values in TypeScript (`src/options.ts`) and C++; pass-through of
+  exactly the set keys (property test); the deprecated methods frozen (list,
+  signatures, bodies, delegation, same results); names as in qpdf (the option
+  keys are a frozen list, and each `writePdf` key goes to the `QPDFWriter`
+  setter it names). The real binary is checked in
+  `test/integration/wrapper-boundary.test.ts`.
+
+### Contract of `filterContent`
+- All streams or none: `INVALID_INPUT` and the document unchanged when the
+  content cannot be read reliably (a bad token, anything qpdf warns about
+  while parsing it, a form that draws itself), as `getImagePaints` does, or
+  when the preset is unknown.
+- Kept tokens are written as in the source, one operator per line.
+- Fonts, Type 3 glyph procedures, tiling patterns and annotation appearances
+  are not touched, also where they use a form that a page draws: the page
+  then draws a filtered copy.
+- A form is filtered once for all pages that draw it; a form without
+  `/Resources` (its names resolve in the page's), or one that draws such a
+  form, gets a copy per page where the result differs. Every stream is
+  filtered after the forms it draws, whichever path reaches them first.
+
+### Measured
+- On three synthetic sewing pattern PDFs (instructions with photos 53 MB, A0
+  vector sheet 6.8 MB, A4 sheet of 30 tiles drawing one form 4.5 MB) the
+  reduced PDFs are 79, 41 and 48 KB, and a PDFBox-based text reader extracts
+  the identical words (text, page, position, size, rotation) from original
+  and reduced file. Reducing takes 1.2 to 1.8 s in Node (WASM, `-Os`).
+
+### Known limitations
+- `removeUnreferencedResources` removes fonts and XObjects only (qpdf's
+  scope); unused shadings and patterns stay.
+- Text that only a tiling pattern or an annotation appearance shows is kept as
+  it is (not filtered, not removed).
+
 ## 0.4.0 (unreleased)
 
 Additive to 0.3.1: every existing field and method keeps its type and value.

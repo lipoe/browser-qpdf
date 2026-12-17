@@ -244,20 +244,123 @@ export interface ImageMetadata {
 }
 
 /**
- * Options for PdfDocument.writePdf().
+ * Object stream modes of qpdf (QPDFWriter::setObjectStreamMode, command line
+ * `--object-streams`): `preserve` keeps the object streams of the source,
+ * `disable` writes none, `generate` packs objects into object streams (PDF
+ * version at least 1.5).
+ */
+export type ObjectStreamMode = 'preserve' | 'disable' | 'generate';
+
+/**
+ * Options for PdfDocument.writePdf(). Each option is a QPDFWriter setting of
+ * the same name; an option that is omitted leaves QPDFWriter's default.
  */
 export interface WriteOptions {
     /**
-     * Keep the encryption of the source PDF in the output (default: true).
-     * Set to false to write an unencrypted PDF; this requires the document
-     * to have been opened (with the user or owner password if needed).
+     * QPDFWriter::setPreserveEncryption (qpdf default: true): keep the
+     * encryption of the source PDF. false writes an unencrypted PDF; this
+     * requires the document to have been opened (with the user or owner
+     * password if needed).
      */
     preserveEncryption?: boolean;
+    /**
+     * QPDFWriter::setCompressStreams (qpdf default: true; command line
+     * `--compress-streams`): compress streams that have no filter with
+     * FlateDecode. false leaves them uncompressed, e.g. to read content
+     * streams in the written file.
+     */
+    compressStreams?: boolean;
+    /** QPDFWriter::setObjectStreamMode (qpdf default: `preserve`), see `ObjectStreamMode`. */
+    objectStreams?: ObjectStreamMode;
 }
 
 /**
+ * Decode levels of qpdf (qpdf_stream_decode_level_e, command line
+ * `--decode-level`): the filters qpdf may remove. `generalized`
+ * general-purpose filters (Flate, LZW, ASCII85, ASCIIHex), `specialized`
+ * also lossless specialized ones (RunLength), `all` also lossy ones (DCT).
+ * qpdf's `none` is not offered: getStreamData fails there for every stream;
+ * getRawStreamData() returns the stored bytes.
+ */
+export type DecodeLevel = 'generalized' | 'specialized' | 'all';
+
+/** Options for PdfDocument.getStreamData(). */
+export interface StreamDataOptions {
+    /** The decode level (qpdf default: `generalized`), see `DecodeLevel`. */
+    decodeLevel?: DecodeLevel;
+}
+
+/** Options for QpdfImageStreams.loadPdf(). */
+export interface LoadOptions {
+    /**
+     * The user or owner password qpdf opens the file with. Omit it for PDFs
+     * without an open password (owner password only included).
+     */
+    password?: string;
+}
+
+/** Options for PdfDocument.getImages(). */
+export interface ImagesOptions {
+    /** Also enumerate images inside Form XObjects (default: false). */
+    recursive?: boolean;
+}
+
+/**
+ * Presets of PdfDocument.filterContent().
+ *
+ * - `text`: keeps what reading text needs. Kept operator categories
+ *   (ISO 32000-1, Table 51): text objects, text state, text positioning,
+ *   text showing, general and special graphics state, color, marked content,
+ *   compatibility. Path construction is kept only where the path ends in a
+ *   clipping operator (written as `W n`); `Do` is kept for form XObjects,
+ *   whose content is filtered in turn. Painted paths, images (XObjects and
+ *   inline), shadings and operators outside ISO 32000-1 are removed.
+ */
+export type ContentFilterPreset = 'text';
+
+/** Options for PdfDocument.filterContent(). */
+export interface ContentFilterOptions {
+    preset: ContentFilterPreset;
+}
+
+/** What PdfDocument.filterContent() did. */
+export interface ContentFilterReport {
+    /** Pages whose content was filtered (all pages) */
+    pageStreams: number;
+    /**
+     * Form XObject streams written with filtered content: each drawn form once,
+     * plus a copy where the result differs between pages or the form is also
+     * used outside page content (see filterContent)
+     */
+    formStreams: number;
+    /** Operators kept, over all filtered streams (a dropped painting operator kept as `n` counts as kept) */
+    operatorsKept: number;
+    /** Operators removed, over all filtered streams (an inline image counts as one) */
+    operatorsRemoved: number;
+}
+
+/**
+ * Parts of a document that its display does not need, for
+ * PdfDocument.removeDocumentParts().
+ *
+ * - `editorData`: page-piece dictionaries (/PieceInfo) of the catalog, the
+ *   pages and form XObjects: private data of the writing application, e.g.
+ *   the whole .ai file Illustrator keeps with "Preserve Illustrator Editing
+ *   Capabilities"
+ * - `thumbnails`: page thumbnails (/Thumb)
+ * - `metadata`: XMP metadata streams (/Metadata) of the catalog, the pages
+ *   and form XObjects
+ * - `structure`: logical structure (/StructTreeRoot and /MarkInfo of the
+ *   catalog, /StructParents of the pages)
+ * - `embeddedFiles`: the embedded file name tree (/EmbeddedFiles in the
+ *   catalog's /Names); file attachment annotations are not touched
+ */
+export type DocumentPart = 'editorData' | 'thumbnails' | 'metadata' | 'structure' | 'embeddedFiles';
+
+/**
  * Handle to a loaded PDF document. Provides methods for image enumeration,
- * stream reading/replacement, page facts, image paints, PDF writing, and
+ * stream reading/replacement, page facts, image paints, content filtering,
+ * removal of unreferenced resources and document parts, PDF writing, and
  * resource cleanup.
  */
 export interface PdfDocument {
@@ -267,15 +370,30 @@ export interface PdfDocument {
      * Known limitation: errors while traversing the pages are not reported;
      * the result is then `ok` with the images found up to that point.
      */
-    getImages(options?: { recursive?: boolean }): Result<ImageInfo[]>;
+    getImages(options?: ImagesOptions): Result<ImageInfo[]>;
     /**
-     * Read decoded stream data: every filter the qpdf build can decode is
-     * applied; the call fails when the chain contains one it cannot. Frozen
-     * 0.1.0 route ("samples or error"); prefer readImage(), which reports the
-     * stored encoding instead of depending on qpdf's decoders.
+     * Data of any stream object at a qpdf decode level
+     * (QPDFObjectHandle::getStreamData). As in qpdf, it fails when the data
+     * cannot be fully decoded at that level: a filter above the level or one
+     * the qpdf build lacks. For the stored bytes
+     * use getRawStreamData(); for images, readImage() reports the stored
+     * encoding.
+     */
+    getStreamData(objId: number, generation: number, options?: StreamDataOptions): Result<Uint8Array>;
+    /**
+     * The stream's data as stored: decrypted, no filter removed
+     * (QPDFObjectHandle::getRawStreamData).
+     */
+    getRawStreamData(objId: number, generation: number): Result<Uint8Array>;
+    /**
+     * @deprecated Since 0.5.0; frozen as in 0.1.0. Same as
+     * `getStreamData(objId, generation, { decodeLevel: 'all' })`.
      */
     getImageStreamData(objId: number, generation: number): Result<Uint8Array>;
-    /** Read raw (compressed/encoded) stream data for an image. */
+    /**
+     * @deprecated Since 0.5.0; frozen as in 0.1.0. Same as
+     * `getRawStreamData(objId, generation)`.
+     */
     getRawImageStreamData(objId: number, generation: number): Result<Uint8Array>;
     /**
      * Read an image in its stored encoding: container compression (Flate,
@@ -318,6 +436,43 @@ export interface PdfDocument {
         metadata?: Partial<ImageMetadata>
     ): Result<void>;
     /**
+     * Filter the content streams of every page, and of the form XObjects
+     * they draw, with a preset (see `ContentFilterPreset`). Each form
+     * XObject is filtered once however often it is drawn, with two
+     * exceptions, where the page draws a filtered copy under a new name: a
+     * form whose filtered content differs between the pages that draw it
+     * (it has no /Resources and resolves names in the page's, or it draws
+     * such a form), and a form that is also used outside page content
+     * (e.g. as an annotation appearance), which keeps its content there. The
+     * document is changed in place; writePdf() writes the result.
+     *
+     * Not touched: fonts (including Type 3 glyph procedures), tiling
+     * patterns, annotation appearances and everything outside content
+     * streams. Resources that no longer occur in the content stay until
+     * removeUnreferencedResources().
+     *
+     * All streams or none: fails with `INVALID_INPUT` and leaves the
+     * document unchanged when the content cannot be read reliably (a bad
+     * token, anything qpdf warns about while parsing it, a form that draws
+     * itself) and when the preset is unknown.
+     */
+    filterContent(options: ContentFilterOptions): Result<ContentFilterReport>;
+    /**
+     * Remove fonts and XObjects that no content stream of a page, or of a
+     * form XObject it uses, refers to (qpdf's removeUnreferencedResources,
+     * after inherited resources are pushed to the pages). Where qpdf cannot
+     * be sure (unreadable content, a name it cannot resolve), it keeps the
+     * resources of that page; that is not an error. Other resource types
+     * (shadings, patterns, ...) are kept.
+     */
+    removeUnreferencedResources(): Result<void>;
+    /**
+     * Remove parts of the document that its display does not need (see
+     * `DocumentPart`). An empty list removes nothing; an unknown part fails
+     * with `INVALID_INPUT` and removes nothing.
+     */
+    removeDocumentParts(parts: DocumentPart[]): Result<void>;
+    /**
      * Whether the loaded (source) PDF is encrypted. Reflects the input
      * document, not the output of writePdf().
      */
@@ -341,14 +496,15 @@ export interface PdfDocument {
  */
 export interface QpdfImageStreams {
     /**
-     * Load a PDF from binary data without a password. PDFs that are encrypted
-     * without an open password (owner password only) load as well.
-     * Fails with `PASSWORD_REQUIRED` if a password is needed.
+     * Load a PDF from binary data. PDFs that are encrypted without an open
+     * password (owner password only) load without `password`. Fails with
+     * `PASSWORD_REQUIRED` when a password is needed and none is given, with
+     * `INVALID_PASSWORD` when the given password does not open the PDF.
      */
-    loadPdf(data: Uint8Array): Result<PdfDocument>;
+    loadPdf(data: Uint8Array, options?: LoadOptions): Result<PdfDocument>;
     /**
-     * Load a password-protected PDF with its user or owner password.
-     * Fails with `INVALID_PASSWORD` if the password does not open the PDF.
+     * @deprecated Since 0.5.0; frozen as in 0.1.0. Same as
+     * `loadPdf(data, { password })`.
      */
     loadPdfWithPassword(data: Uint8Array, password: string): Result<PdfDocument>;
 }

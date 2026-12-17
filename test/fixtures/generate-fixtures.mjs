@@ -822,6 +822,206 @@ function generatePaintUnreadableContent() {
   ]);
 }
 
+/**
+ * Content filter (filterContent preset 'text') and document parts
+ * (removeDocumentParts). The expected results are spelled out in
+ * test/integration/content-filter.test.ts.
+ *
+ * Page 1 (3) has two content streams (5, 6); a text object starts in the
+ * first and ends in the second. It holds every case of the preset: a painted
+ * path, a clipping path with and without a painted path inside, colour and
+ * graphics state, a shading, an inline image, marked content, text with all
+ * showing operators, form draws (Fm1 7) inside and outside q/Q, an image draw
+ * (Im1 9), a draw of a missing name and a W* clip. Fm1 draws text, a filled
+ * rectangle, Im1 and Fm2 (8). Fm2 has no /Resources: its Im1 resolves in the
+ * page's. Fm3 (11) is a resource of page 1 that is never drawn.
+ * Page 2 (10) draws Fm1 again, then text (literal, hex and escaped strings)
+ * and a stroked path.
+ *
+ * Document parts: /PieceInfo (12) on catalog, page 1 and Fm1; /Metadata on
+ * catalog (13) and Fm1 (19); /StructTreeRoot (14), /MarkInfo and page 1's
+ * /StructParents; /Thumb (18) on page 1; an embedded file (15, 21, 22).
+ */
+function generateContentFilter() {
+  const font = `/Font << /F1 ${ref(16)} >>`;
+  const pieceInfo = `/PieceInfo << /Illustrator << /LastModified (D:20260101) /Private ${ref(12)} >> >>`;
+  const page1Content = [
+    'q 1 0 0 RG 2 w 10 10 m 100 100 l S Q',
+    'q 0 0 200 200 re W n /DeviceRGB cs 0 0 1 sc 0 0 50 50 re f Q',
+    '0.5 g',
+    '/Sh1 sh',
+    'BI /W 1 /H 1 /CS /G /BPC 8 ID A EI',
+    '/P <</MCID 0>> BDC',
+    'BT /F1 12 Tf 100 700 Td (Hello) Tj',
+  ].join('\n');
+  const page1ContentContinued = [
+    '[(Wor) -250 (ld)] TJ ET EMC',
+    'q 2 0 0 2 0 0 cm /Fm1 Do Q',
+    '/Fm1 Do',
+    '/Im1 Do',
+    '/Missing Do',
+    '% a comment',
+    '1 0 0 1 0 0 cm 50 50 m 60 60 l 70 70 80 80 90 90 c h W* n',
+    "BT 0 Tr /F1 10 Tf 1 0 0 1 20 20 Tm (Clipped) Tj T* (next) ' ET",
+  ].join('\n');
+  return buildPdf([
+    `<< /Type /Catalog /Pages ${ref(2)} ${pieceInfo} /Metadata ${ref(13)} /StructTreeRoot ${ref(14)}` +
+      ` /MarkInfo << /Marked true >> /Names << /EmbeddedFiles ${ref(15)} >> >>`,
+    pages([3, 10]),
+    `<< /Type /Page /Parent ${ref(2)} /MediaBox [0 0 612 792] /Contents [${ref(5)} ${ref(6)}]` +
+      ` /Resources << ${font} /XObject << /Fm1 ${ref(7)} /Im1 ${ref(9)} /Fm3 ${ref(11)} >> /Shading << /Sh1 ${ref(17)} >> >>` +
+      ` /Thumb ${ref(18)} ${pieceInfo} /StructParents 0 >>`,
+    '<< /Type /StructElem >>', // 4: unused placeholder, keeps the numbering readable
+    contentStream(page1Content),
+    contentStream(page1ContentContinued),
+    formXObject(
+      `/BBox [0 0 100 100] /Resources << ${font} /XObject << /Fm2 ${ref(8)} /Im1 ${ref(9)} >> >> ${pieceInfo} /Metadata ${ref(19)}`,
+      'BT /F1 8 Tf (Form text) Tj ET 0 0 10 10 re f /Im1 Do /Fm2 Do'
+    ),
+    formXObject('/BBox [0 0 100 100]', 'BT /F1 6 Tf (Nested) Tj ET /Im1 Do'),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    page({ contents: 20, resources: `${font} /XObject << /Fm1 ${ref(7)} >>` }),
+    formXObject(`/BBox [0 0 100 100] /Resources << ${font} >>`, 'BT /F1 6 Tf (Unused) Tj ET'),
+    stream('', 'private editor data'),
+    stream('/Type /Metadata /Subtype /XML', '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>'),
+    '<< /Type /StructTreeRoot >>',
+    `<< /Names [(attachment.txt) ${ref(21)}] >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 1]' +
+      ' /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>',
+    stream(GRAY_IMAGE, GRAY_2X2),
+    stream('/Type /Metadata /Subtype /XML', '<x:xmpmeta xmlns:x="adobe:ns:meta/" form="Fm1"/>'),
+    contentStream('/Fm1 Do BT /F1 12 Tf (Page two) Tj <50616765> Tj (a\\)b\\051) Tj ET 0 0 m 10 10 l S'),
+    `<< /Type /Filespec /F (attachment.txt) /EF << /F ${ref(22)} >> >>`,
+    stream('/Type /EmbeddedFile', 'attached file'),
+  ]);
+}
+
+/**
+ * Forms whose filtered content depends on where they are used; see the
+ * "shared forms" tests in test/integration/content-filter.test.ts.
+ *
+ * Form G (9) has no /Resources: its `/X Do` resolves in the page that draws
+ * it. On page A (3) /X is an image (10), on page B (4) a form T (11) with
+ * text. Form S (12) is drawn by page C (5) and is also the appearance of a
+ * Square annotation (13) on page C; S draws U (14) through its own
+ * resources.
+ */
+function generateContentFilterSharedForms() {
+  const font = `/Font << /F1 ${ref(15)} >>`;
+  const text = (s, size = 6) => `BT /F1 ${size} Tf (${s}) Tj ET`;
+  return buildPdf([
+    catalog(),
+    pages([3, 4, 5]),
+    page({ contents: 6, resources: `${font} /XObject << /G ${ref(9)} /X ${ref(10)} >>` }),
+    page({ contents: 7, resources: `${font} /XObject << /G ${ref(9)} /X ${ref(11)} >>` }),
+    page({ contents: 8, resources: `${font} /XObject << /S ${ref(12)} >>` }).replace(/ >>$/, ` /Annots [${ref(13)}] >>`),
+    contentStream(`${text('Page A', 12)} /G Do`),
+    contentStream(`${text('Page B', 12)} /G Do`),
+    contentStream(`${text('Page C', 12)} /S Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In G')} 0 0 5 5 re f /X Do`),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    formXObject(`/BBox [0 0 100 100] /Resources << ${font} >>`, `${text('Only on B')} 0 0 5 5 re f`),
+    formXObject(
+      `/BBox [0 0 20 20] /Resources << ${font} /XObject << /U ${ref(14)} >> >>`,
+      `${text('Shared')} 0 0 20 20 re f /U Do`
+    ),
+    `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /P ${ref(5)} /AP << /N ${ref(12)} >> >>`,
+    formXObject(`/BBox [0 0 10 10] /Resources << ${font} >>`, `${text('In U')} 0 0 3 3 re f`),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]);
+}
+
+/**
+ * Pages that reach the same form on two paths, directly and through another
+ * form, in both orders. G (13) has no /Resources: on page A its /X is an
+ * image, on pages B and C the form T (15) with "Not on A". F (16) draws G
+ * through its own resources; page B draws G then F, page C F then G.
+ * S (17) is also the appearance of an annotation on page D; F2 (18) draws S;
+ * page D draws S then F2, page E F2 then S.
+ */
+function generateContentFilterFormPaths() {
+  const font = `/Font << /F1 ${ref(20)} >>`;
+  const text = (s, size = 6) => `BT /F1 ${size} Tf (${s}) Tj ET`;
+  const form = (xobjects, content) =>
+    formXObject(`/BBox [0 0 100 100] /Resources << ${font}${xobjects ? ` /XObject << ${xobjects} >>` : ''} >>`, content);
+  const gfx = `${font} /XObject << /G ${ref(13)} /X ${ref(15)} /F ${ref(16)} >>`;
+  const sfx = `${font} /XObject << /S ${ref(17)} /F2 ${ref(18)} >>`;
+  return buildPdf([
+    catalog(),
+    pages([3, 4, 5, 6, 7]),
+    page({ contents: 8, resources: `${font} /XObject << /G ${ref(13)} /X ${ref(14)} >>` }),
+    page({ contents: 9, resources: gfx }),
+    page({ contents: 10, resources: gfx }),
+    page({ contents: 11, resources: sfx }).replace(/ >>$/, ` /Annots [${ref(19)}] >>`),
+    page({ contents: 12, resources: sfx }),
+    contentStream(`${text('Page A', 12)} /G Do`),
+    contentStream(`${text('Page B', 12)} /G Do /F Do`),
+    contentStream(`${text('Page C', 12)} /F Do /G Do`),
+    contentStream(`${text('Page D', 12)} /S Do /F2 Do`),
+    contentStream(`${text('Page E', 12)} /F2 Do /S Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In G')} 0 0 5 5 re f /X Do`),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    form('', `${text('Not on A')} 0 0 5 5 re f`),
+    form(`/G ${ref(13)}`, `${text('In F')} 0 0 5 5 re f /G Do`),
+    form('', `${text('Shared')} 0 0 20 20 re f`),
+    form(`/S ${ref(17)}`, `${text('In F2')} 0 0 5 5 re f /S Do`),
+    `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /P ${ref(6)} /AP << /N ${ref(17)} >> >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]);
+}
+
+/**
+ * Forms without /Resources whose filtered content is the same on several
+ * pages, each page with a /Resources dictionary of its own (direct). G (9)
+ * draws H (10) and S (13); H draws /X: an image (11) on page A, the form T
+ * (12) with "Text form" on pages B and C. S is also the appearance of an
+ * annotation on page A, so the pages draw a copy of it.
+ */
+function generateContentFilterPageNames() {
+  const font = `/Font << /F1 ${ref(15)} >>`;
+  const text = (s, size = 6) => `BT /F1 ${size} Tf (${s}) Tj ET`;
+  const resources = (x) => `${font} /XObject << /G ${ref(9)} /H ${ref(10)} /X ${ref(x)} /S ${ref(13)} >>`;
+  return buildPdf([
+    catalog(),
+    pages([3, 4, 5]),
+    page({ contents: 6, resources: resources(11) }).replace(/ >>$/, ` /Annots [${ref(14)}] >>`),
+    page({ contents: 7, resources: resources(12) }),
+    page({ contents: 8, resources: resources(12) }),
+    contentStream(`${text('Page A', 12)} /G Do`),
+    contentStream(`${text('Page B', 12)} /G Do`),
+    contentStream(`${text('Page C', 12)} /G Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In G')} 0 0 5 5 re f /H Do /S Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In H')} 0 0 5 5 re f /X Do`),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    formXObject(`/BBox [0 0 20 20] /Resources << ${font} >>`, `${text('Text form')} 0 0 5 5 re f`),
+    formXObject(`/BBox [0 0 20 20] /Resources << ${font} >>`, `${text('Shared')} 0 0 5 5 re f`),
+    `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /P ${ref(3)} /AP << /N ${ref(13)} >> >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]);
+}
+
+/**
+ * One stream per kind of filter that the qpdf decode levels tell apart, each
+ * decoding to DECODE_LEVEL_TEXT (DCT: a 2x2 grey JPEG): unfiltered (5), Flate
+ * (6, generalized), RunLength (7, specialized), DCT (8, lossy: all only).
+ */
+const DECODE_LEVEL_TEXT = 'Decode levels';
+function generateDecodeLevels() {
+  const text = Buffer.from(DECODE_LEVEL_TEXT, 'latin1');
+  const runLength = Buffer.concat([Buffer.from([text.length - 1]), text, Buffer.from([128])]);
+  return buildPdf([
+    catalog(),
+    pages([3]),
+    page({ contents: 4, resources: '' }),
+    contentStream('q Q'),
+    stream('', text),
+    stream('/Filter /FlateDecode', deflateSync(text)),
+    stream('/Filter /RunLengthDecode', runLength),
+    imageXObject('/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode', createMinimalJpeg()),
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -874,6 +1074,11 @@ const fixtures = [
   { name: 'paint-malformed-operands.pdf', generate: generatePaintMalformedOperands },
   { name: 'paint-unreadable-forms.pdf', generate: generatePaintUnreadableForms },
   { name: 'paint-unreadable-content.pdf', generate: generatePaintUnreadableContent },
+  { name: 'content-filter.pdf', generate: generateContentFilter },
+  { name: 'content-filter-shared-forms.pdf', generate: generateContentFilterSharedForms },
+  { name: 'content-filter-form-paths.pdf', generate: generateContentFilterFormPaths },
+  { name: 'content-filter-page-names.pdf', generate: generateContentFilterPageNames },
+  { name: 'decode-levels.pdf', generate: generateDecodeLevels },
 ];
 
 for (const fixture of fixtures) {

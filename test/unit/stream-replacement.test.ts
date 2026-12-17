@@ -16,10 +16,9 @@ describe('Stream Replacement', () => {
     beforeEach(() => {
         // Reset all mock functions to defaults
         mockWasm.loadPdf = null;
-        mockWasm.loadPdfWithPassword = null;
         mockWasm.getImages = null;
-        mockWasm.getImageStreamData = null;
-        mockWasm.getRawImageStreamData = null;
+        mockWasm.getStreamData = null;
+        mockWasm.getRawStreamData = null;
         mockWasm.replaceImageStream = null;
         mockWasm.writePdf = null;
         mockWasm.close = null;
@@ -103,17 +102,17 @@ describe('Stream Replacement', () => {
             expect(captured.objId).toBe(5);
             expect(captured.gen).toBe(0);
             expect(captured.data).toBe(newData);
-            // Leading slashes are stripped; the C++ wrapper adds the PDF name prefix
-            expect(captured.metadata).toEqual({
+            // Values pass unchanged; the C++ wrapper adds the PDF name prefix where it is missing
+            expect(captured.metadata).toStrictEqual({
                 width: 100,
                 height: 200,
                 bitsPerComponent: 8,
-                colorSpace: 'DeviceRGB',
-                filter: 'DCTDecode',
+                colorSpace: '/DeviceRGB',
+                filter: '/DCTDecode',
             });
         });
 
-        it('should pass zeros and empty strings for omitted metadata fields', async () => {
+        it('should pass no key for omitted metadata fields (the wrapper keeps the original)', async () => {
             let captured: any = null;
             mockWasm.replaceImageStream = (objId: number, gen: number, data: Uint8Array, metadata: any) => {
                 captured = { objId, gen, data, metadata };
@@ -129,16 +128,10 @@ describe('Stream Replacement', () => {
             doc.value.replaceImageStream(3, 0, newData);
 
             expect(captured).not.toBeNull();
-            expect(captured.metadata).toEqual({
-                width: 0,
-                height: 0,
-                bitsPerComponent: 0,
-                colorSpace: '',
-                filter: '',
-            });
+            expect(captured.metadata).toStrictEqual({});
         });
 
-        it('should pass zeros for unspecified integer fields and empty for unspecified strings in partial metadata', async () => {
+        it('should pass exactly the specified fields of partial metadata', async () => {
             let captured: any = null;
             mockWasm.replaceImageStream = (objId: number, gen: number, data: Uint8Array, metadata: any) => {
                 captured = { objId, gen, data, metadata };
@@ -157,12 +150,9 @@ describe('Stream Replacement', () => {
             });
 
             expect(captured).not.toBeNull();
-            expect(captured.metadata).toEqual({
+            expect(captured.metadata).toStrictEqual({
                 width: 50,
-                height: 0,
-                bitsPerComponent: 0,
-                colorSpace: 'DeviceGray',
-                filter: '',
+                colorSpace: '/DeviceGray',
             });
         });
     });
@@ -377,10 +367,9 @@ describe('Stream Replacement', () => {
 describe('PDF Writing', () => {
     beforeEach(() => {
         mockWasm.loadPdf = null;
-        mockWasm.loadPdfWithPassword = null;
         mockWasm.getImages = null;
-        mockWasm.getImageStreamData = null;
-        mockWasm.getRawImageStreamData = null;
+        mockWasm.getStreamData = null;
+        mockWasm.getRawStreamData = null;
         mockWasm.replaceImageStream = null;
         mockWasm.writePdf = () => new Uint8Array([37, 80, 68, 70, 45]);
         mockWasm.close = null;
@@ -510,10 +499,9 @@ describe('PDF Writing', () => {
 describe('Lifecycle Management', () => {
     beforeEach(() => {
         mockWasm.loadPdf = null;
-        mockWasm.loadPdfWithPassword = null;
         mockWasm.getImages = null;
-        mockWasm.getImageStreamData = null;
-        mockWasm.getRawImageStreamData = null;
+        mockWasm.getStreamData = null;
+        mockWasm.getRawStreamData = null;
         mockWasm.replaceImageStream = null;
         mockWasm.writePdf = () => new Uint8Array([37, 80, 68, 70]);
         mockWasm.close = null;
@@ -630,14 +618,14 @@ describe('Lifecycle Management', () => {
 
     it('should not call WASM methods after close()', async () => {
         let getImagesCalled = false;
-        let getImageStreamDataCalled = false;
-        let getRawImageStreamDataCalled = false;
+        let getStreamDataCalled = false;
+        let getRawStreamDataCalled = false;
         let replaceImageStreamCalled = false;
         let writePdfCalled = false;
 
         mockWasm.getImages = () => { getImagesCalled = true; return []; };
-        mockWasm.getImageStreamData = () => { getImageStreamDataCalled = true; return new Uint8Array(0); };
-        mockWasm.getRawImageStreamData = () => { getRawImageStreamDataCalled = true; return new Uint8Array(0); };
+        mockWasm.getStreamData = () => { getStreamDataCalled = true; return new Uint8Array(0); };
+        mockWasm.getRawStreamData = () => { getRawStreamDataCalled = true; return new Uint8Array(0); };
         mockWasm.replaceImageStream = () => { replaceImageStreamCalled = true; return { success: true }; };
         mockWasm.writePdf = () => { writePdfCalled = true; return new Uint8Array(0); };
 
@@ -650,6 +638,8 @@ describe('Lifecycle Management', () => {
 
         // Attempt all operations - none should reach WASM
         doc.value.getImages();
+        doc.value.getStreamData(1, 0);
+        doc.value.getRawStreamData(1, 0);
         doc.value.getImageStreamData(1, 0);
         doc.value.getRawImageStreamData(1, 0);
         doc.value.replaceImageStream(1, 0, new Uint8Array([1]));
@@ -657,8 +647,8 @@ describe('Lifecycle Management', () => {
 
         // Verify WASM methods were not called after close
         expect(getImagesCalled).toBe(false);
-        expect(getImageStreamDataCalled).toBe(false);
-        expect(getRawImageStreamDataCalled).toBe(false);
+        expect(getStreamDataCalled).toBe(false);
+        expect(getRawStreamDataCalled).toBe(false);
         expect(replaceImageStreamCalled).toBe(false);
         expect(writePdfCalled).toBe(false);
     });
@@ -667,7 +657,6 @@ describe('Lifecycle Management', () => {
 describe('Integration-style: Load, Replace, Write workflow', () => {
     beforeEach(() => {
         mockWasm.loadPdf = null;
-        mockWasm.loadPdfWithPassword = null;
         mockWasm.getImages = () => [
             {
                 objId: 5,
@@ -680,8 +669,8 @@ describe('Integration-style: Load, Replace, Write workflow', () => {
                 streamLength: 30000,
             },
         ];
-        mockWasm.getImageStreamData = () => new Uint8Array(30000);
-        mockWasm.getRawImageStreamData = () => new Uint8Array(30000);
+        mockWasm.getStreamData = () => new Uint8Array(30000);
+        mockWasm.getRawStreamData = () => new Uint8Array(30000);
         mockWasm.replaceImageStream = () => ({ success: true });
         mockWasm.writePdf = () => new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]);
         mockWasm.close = null;

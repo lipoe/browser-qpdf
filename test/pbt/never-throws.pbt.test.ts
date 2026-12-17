@@ -54,7 +54,6 @@ describe('Property: public operations never throw (mocked WASM)', () => {
                 fc.property(fc.array(anyArgument, { maxLength: 3 }), wrapperBehavior, (args, behavior) => {
                     resetMockWasm();
                     mockWasm.loadPdf = behave(behavior);
-                    mockWasm.loadPdfWithPassword = behave(behavior);
                     const result = expectNeverThrows(() => LOAD_OPERATIONS[name].call(api, args)) as {
                         ok: boolean;
                         value?: { close(): void };
@@ -76,8 +75,8 @@ describe('Property: public operations never throw (mocked WASM)', () => {
                     const loaded = api.loadPdf(new Uint8Array([1]));
                     if (!loaded.ok) throw new Error(loaded.error);
                     for (const [steps, behavior] of rounds) {
-                        for (const name of WRAPPER_BACKED_OPERATIONS) {
-                            (mockWasm as Record<string, unknown>)[name] = behave(behavior);
+                        for (const { raw } of WRAPPER_BACKED_OPERATIONS) {
+                            (mockWasm as Record<string, unknown>)[raw] = behave(behavior);
                         }
                         for (const step of steps) runStep(loaded.value, step);
                     }
