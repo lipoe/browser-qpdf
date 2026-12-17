@@ -210,7 +210,6 @@ static std::optional<int> positiveIntOption(val const& options, char const* key)
     return static_cast<int>(number);
 }
 
-// A string option whose value must be one of `names`; returns its index.
 // The allowed values of an option, each name with the qpdf value it stands for.
 template <typename T>
 using Choices = std::vector<std::pair<std::string, T>>;
@@ -1939,24 +1938,16 @@ public:
      * Options (GET_STREAM_DATA_OPTION_KEYS): decodeLevel, one of
      * DECODE_LEVELS; absent means qpdf's default (generalized). Fails, as in
      * qpdf, when the data cannot be fully decoded at that level (at level
-     * none: every filtered stream); getRawStreamData reads the stored bytes.
-     * Returns a typed_memory_view.
+     * none: every stream, as qpdf filters nothing); getRawStreamData reads
+     * the stored bytes. Returns a typed_memory_view.
      */
     val getStreamData(int objId, int generation, val options) {
         return withDocument([&]() {
             checkOptionKeys(options, GET_STREAM_DATA_OPTION_KEYS, "stream data options");
             std::optional<qpdf_stream_decode_level_e> level = choiceOption(options, "decodeLevel", DECODE_LEVELS);
-            QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
-            if (!obj.isStream()) {
-                return makeError(notAStream(objId, generation), "invalid_argument");
-            }
-            std::shared_ptr<Buffer> buf =
-                level ? obj.getStreamData(*level) : obj.getStreamData();
-
-            // Copy into member buffer so the typed_memory_view stays valid
-            outputBuffer_.assign(buf->getBuffer(), buf->getBuffer() + buf->getSize());
-
-            return val(typed_memory_view(outputBuffer_.size(), outputBuffer_.data()));
+            return streamView(objId, generation, [&](QPDFObjectHandle& obj) {
+                return level ? obj.getStreamData(*level) : obj.getStreamData();
+            });
         });
     }
 
@@ -1966,16 +1957,7 @@ public:
      */
     val getRawStreamData(int objId, int generation) {
         return withDocument([&]() {
-            QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
-            if (!obj.isStream()) {
-                return makeError(notAStream(objId, generation), "invalid_argument");
-            }
-            std::shared_ptr<Buffer> buf = obj.getRawStreamData();
-
-            // Copy into member buffer so the typed_memory_view stays valid
-            outputBuffer_.assign(buf->getBuffer(), buf->getBuffer() + buf->getSize());
-
-            return val(typed_memory_view(outputBuffer_.size(), outputBuffer_.data()));
+            return streamView(objId, generation, [](QPDFObjectHandle& obj) { return obj.getRawStreamData(); });
         });
     }
 
@@ -2344,6 +2326,19 @@ public:
     }
 
 private:
+    // The data `read` returns for stream objId/generation, as a
+    // typed_memory_view of a member buffer (it stays valid until the next call).
+    template <typename Read>
+    val streamView(int objId, int generation, Read&& read) {
+        QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
+        if (!obj.isStream()) {
+            return makeError(notAStream(objId, generation), "invalid_argument");
+        }
+        std::shared_ptr<Buffer> buf = read(obj);
+        outputBuffer_.assign(buf->getBuffer(), buf->getBuffer() + buf->getSize());
+        return val(typed_memory_view(outputBuffer_.size(), outputBuffer_.data()));
+    }
+
     static std::string notAStream(int objId, int generation) {
         return "Object " + std::to_string(objId) + " " + std::to_string(generation) + " is not a stream";
     }
