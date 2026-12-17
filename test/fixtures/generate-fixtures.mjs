@@ -897,6 +897,41 @@ function generateContentFilter() {
   ]);
 }
 
+/**
+ * Forms whose filtered content depends on where they are used; see the
+ * "shared forms" tests in test/integration/content-filter.test.ts.
+ *
+ * Form G (9) has no /Resources: its `/X Do` resolves in the page that draws
+ * it. On page A (3) /X is an image (10), on page B (4) a form T (11) with
+ * text. Form S (12) is drawn by page C (5) and is also the appearance of a
+ * Square annotation (13) on page C; S draws U (14) through its own
+ * resources.
+ */
+function generateContentFilterSharedForms() {
+  const font = `/Font << /F1 ${ref(15)} >>`;
+  const text = (s, size = 6) => `BT /F1 ${size} Tf (${s}) Tj ET`;
+  return buildPdf([
+    catalog(),
+    pages([3, 4, 5]),
+    page({ contents: 6, resources: `${font} /XObject << /G ${ref(9)} /X ${ref(10)} >>` }),
+    page({ contents: 7, resources: `${font} /XObject << /G ${ref(9)} /X ${ref(11)} >>` }),
+    page({ contents: 8, resources: `${font} /XObject << /S ${ref(12)} >>` }).replace(/ >>$/, ` /Annots [${ref(13)}] >>`),
+    contentStream(`${text('Page A', 12)} /G Do`),
+    contentStream(`${text('Page B', 12)} /G Do`),
+    contentStream(`${text('Page C', 12)} /S Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In G')} 0 0 5 5 re f /X Do`),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    formXObject(`/BBox [0 0 100 100] /Resources << ${font} >>`, `${text('Only on B')} 0 0 5 5 re f`),
+    formXObject(
+      `/BBox [0 0 20 20] /Resources << ${font} /XObject << /U ${ref(14)} >> >>`,
+      `${text('Shared')} 0 0 20 20 re f /U Do`
+    ),
+    `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /P ${ref(5)} /AP << /N ${ref(12)} >> >>`,
+    formXObject(`/BBox [0 0 10 10] /Resources << ${font} >>`, `${text('In U')} 0 0 3 3 re f`),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -950,6 +985,7 @@ const fixtures = [
   { name: 'paint-unreadable-forms.pdf', generate: generatePaintUnreadableForms },
   { name: 'paint-unreadable-content.pdf', generate: generatePaintUnreadableContent },
   { name: 'content-filter.pdf', generate: generateContentFilter },
+  { name: 'content-filter-shared-forms.pdf', generate: generateContentFilterSharedForms },
 ];
 
 for (const fixture of fixtures) {

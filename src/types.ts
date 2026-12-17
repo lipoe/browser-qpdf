@@ -326,7 +326,11 @@ export interface ContentFilterOptions {
 export interface ContentFilterReport {
     /** Pages whose content was filtered (all pages) */
     pageStreams: number;
-    /** Form XObjects whose content was filtered, each counted once however often it is drawn */
+    /**
+     * Form XObject streams written with filtered content: each drawn form once,
+     * plus a copy where the result differs between pages or the form is also
+     * used outside page content (see filterContent)
+     */
     formStreams: number;
     /** Operators kept, over all filtered streams (a dropped painting operator kept as `n` counts as kept) */
     operatorsKept: number;
@@ -433,8 +437,12 @@ export interface PdfDocument {
     /**
      * Filter the content streams of every page, and of the form XObjects
      * they draw, with a preset (see `ContentFilterPreset`). Each form
-     * XObject is filtered once however often it is drawn. The document is
-     * changed in place; writePdf() writes the result.
+     * XObject is filtered once however often it is drawn, with two
+     * exceptions, where the page draws a filtered copy under a new name: a
+     * form without /Resources whose filtered content differs between the
+     * pages that draw it, and a form that is also used outside page content
+     * (e.g. as an annotation appearance), which keeps its content there. The
+     * document is changed in place; writePdf() writes the result.
      *
      * Not touched: fonts (including Type 3 glyph procedures), tiling
      * patterns, annotation appearances and everything outside content

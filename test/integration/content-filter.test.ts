@@ -253,6 +253,110 @@ describe('filterContent (real WASM, Node)', () => {
     });
 });
 
+/**
+ * What a reader sees in a written PDF (written without compression and
+ * object streams, so dictionaries and content are plain text): for each page
+ * and for each annotation appearance, the strings shown with Tj and the
+ * paths painted, following `Do` of form XObjects into their content. A name
+ * resolves in the form's own /Resources, or, for a form without, in the
+ * page's (ISO 32000-1 §7.8.3).
+ */
+function whatIsDrawn(pdf: Uint8Array) {
+    const text = Buffer.from(pdf).toString('latin1');
+    const objects = new Map<number, { dict: string; content: string }>();
+    for (const m of text.matchAll(/(\d+) 0 obj\s*([\s\S]*?)endobj/g)) {
+        const body = m[2];
+        const streamAt = body.indexOf('stream\n');
+        objects.set(Number(m[1]), {
+            dict: streamAt < 0 ? body : body.slice(0, streamAt),
+            content: streamAt < 0 ? '' : body.slice(streamAt + 7, body.lastIndexOf('endstream')),
+        });
+    }
+    const xobjectsOf = (dict: string): Map<string, number> | undefined => {
+        const entries = /\/XObject << ([^>]*)>>/.exec(dict);
+        if (!entries) return undefined;
+        return new Map([...entries[1].matchAll(/\/(\S+) (\d+) 0 R/g)].map((e) => [e[1], Number(e[2])]));
+    };
+    const drawn = (id: number, pageXObjects: Map<string, number> | undefined, depth = 0) => {
+        const object = objects.get(id)!;
+        const names = /\/Resources/.test(object.dict) ? xobjectsOf(object.dict) ?? new Map() : pageXObjects;
+        const result = { texts: [] as string[], paints: 0, contents: [object.content] };
+        for (const m of object.content.matchAll(/\(([^)]*)\) Tj|\/(\S+) Do|(?:^|\s)(?:f|S)(?=\s|$)/g)) {
+            if (m[1] !== undefined) result.texts.push(m[1]);
+            else if (m[2] === undefined) result.paints++;
+            else {
+                const target = names?.get(m[2]);
+                if (target === undefined || !/\/Subtype \/Form/.test(objects.get(target)!.dict) || depth > 10) continue;
+                const inner = drawn(target, pageXObjects, depth + 1);
+                result.texts.push(...inner.texts);
+                result.paints += inner.paints;
+                result.contents.push(...inner.contents);
+            }
+        }
+        return result;
+    };
+    const pages = [...objects.values()].filter((o) => /\/Type \/Page\b/.test(o.dict));
+    return pages.map((page) => {
+        const pageXObjects = xobjectsOf(page.dict);
+        const annots = /\/Annots \[([^\]]*)\]/.exec(page.dict);
+        const appearances = [...(annots?.[1].matchAll(/(\d+) 0 R/g) ?? [])].map((a) => {
+            const appearance = /\/AP << \/N (\d+) 0 R/.exec(objects.get(Number(a[1]))!.dict)!;
+            return drawn(Number(appearance[1]), pageXObjects);
+        });
+        return { page: drawn(Number(/\/Contents (\d+) 0 R/.exec(page.dict)![1]), pageXObjects), appearances };
+    });
+}
+
+describe('filterContent on forms whose content depends on where they are used (real WASM, Node)', () => {
+    let api: QpdfImageStreams;
+
+    beforeAll(async () => {
+        api = await createQpdfImageStreams();
+    });
+
+    const plain = { preserveEncryption: false, compressStreams: false, objectStreams: 'disable' } as const;
+
+    function filter() {
+        const doc = unwrap(api.loadPdf(loadFixture('content-filter-shared-forms.pdf')));
+        const before = whatIsDrawn(unwrap(doc.writePdf(plain)));
+        const report = unwrap(doc.filterContent({ preset: 'text' }));
+        const written = unwrap(doc.writePdf(plain));
+        doc.close();
+        return { before, after: whatIsDrawn(written), report, written };
+    }
+
+    it('the fixture draws what generate-fixtures.mjs describes', () => {
+        const { before } = filter();
+        expect(before.map((p) => p.page.texts)).toEqual([
+            ['Page A', 'In G'],
+            ['Page B', 'In G', 'Only on B'],
+            ['Page C', 'Shared', 'In U'],
+        ]);
+        expect(before.map((p) => p.page.paints)).toEqual([1, 2, 2]);
+        expect(before[2].appearances.map((a) => [a.texts, a.paints])).toEqual([[['Shared', 'In U'], 2]]);
+    });
+
+    it('each page keeps the text it showed, also where a form without resources means something else per page', () => {
+        const { before, after } = filter();
+        expect(after.map((p) => p.page.texts)).toEqual(before.map((p) => p.page.texts));
+        expect(after.map((p) => p.page.paints)).toEqual([0, 0, 0]);
+    });
+
+    it('an annotation appearance that a page also draws stays exactly as it was', () => {
+        const { before, after } = filter();
+        expect(after[2].appearances).toEqual(before[2].appearances);
+    });
+
+    it('copies only the forms that need one, and the result is a fixed point', () => {
+        const { report, written } = filter();
+        // G as on page A (in place), G as on page B (copy), T (in place), S and U (copies: also the appearance)
+        expect(report).toMatchObject({ pageStreams: 3, formStreams: 5 });
+        const again = unwrap(api.loadPdf(written));
+        expect(unwrap(again.filterContent({ preset: 'text' }))).toMatchObject({ operatorsRemoved: 0 });
+        again.close();
+    });
+});
+
 describe('removeDocumentParts (real WASM, Node)', () => {
     let api: QpdfImageStreams;
 

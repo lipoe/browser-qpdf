@@ -65,7 +65,11 @@ Each only delegates to its replacement; none has a wrapper method of its own.
   `getImagePaints` does, or when the preset is unknown.
 - Kept tokens are written as in the source, one operator per line.
 - Fonts, Type 3 glyph procedures, tiling patterns and annotation appearances
-  are not touched.
+  are not touched, also where they use a form that a page draws: the page
+  then draws a filtered copy.
+- A form is filtered once for all pages that draw it; a form without
+  `/Resources` (its names resolve in the page's) gets a copy per page where
+  the result differs.
 
 ### Measured
 - On three synthetic sewing pattern PDFs (instructions with photos 53 MB, A0

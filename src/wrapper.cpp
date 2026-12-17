@@ -1074,9 +1074,10 @@ private:
 // surface; which operator belongs to which category, and how a clipping path
 // or an inline image is recognised, stays in here.
 //
-// Each content stream runs once through qpdf's tokenizer (TokenFilter, via
+// Each content stream runs through qpdf's tokenizer (TokenFilter, via
 // filterContents / filterAsContents); kept tokens are written unchanged
-// (writeToken). A form XObject is filtered once however often it is drawn.
+// (writeToken). A form XObject is filtered once however often it is drawn,
+// unless that would change what something else shows (see ContentFilterRun).
 // Fonts, Type 3 glyph procedures, tiling patterns and annotation appearances
 // are not content streams of pages or drawn forms and stay untouched.
 //
@@ -1168,16 +1169,31 @@ static std::optional<ContentFilterPreset> contentFilterPreset(std::string const&
 struct ContentFilterCounts {
     size_t kept = 0;
     size_t removed = 0;
+
+    ContentFilterCounts& operator+=(ContentFilterCounts const& other) {
+        kept += other.kept;
+        removed += other.removed;
+        return *this;
+    }
 };
 
-// Filters one content stream. Form XObjects it keeps a `Do` for are
-// appended to `formsDrawn`; names resolve in `xobjects` (the /XObject
-// dictionary that applies to this stream, null if none).
+// A kept `Do` of a form XObject: where its name operand stands in the
+// filtered content, so that the draw can be pointed at a copy of the form.
+struct FormDraw {
+    size_t offset;
+    size_t length;
+    std::string name;  // as a key of the /XObject dictionary, with slash
+    QPDFObjectHandle form;
+};
+
+// Filters one content stream. Kept `Do`s of form XObjects are recorded in
+// `draws`; names resolve in `xobjects` (the /XObject dictionary that applies
+// to this stream, null if none).
 class CategoryFilter : public QPDFObjectHandle::TokenFilter {
 public:
-    CategoryFilter(ContentFilterPreset const& preset, QPDFObjectHandle xobjects,
-                   std::vector<QPDFObjectHandle>& formsDrawn, ContentFilterCounts& counts)
-        : preset_(preset), xobjects_(xobjects), formsDrawn_(formsDrawn), counts_(counts) {}
+    CategoryFilter(ContentFilterPreset const& preset, QPDFObjectHandle xobjects, std::vector<FormDraw>& draws,
+                   ContentFilterCounts& counts)
+        : preset_(preset), xobjects_(xobjects), draws_(draws), counts_(counts) {}
 
     void handleToken(QPDFTokenizer::Token const& token) override {
         auto const type = token.getType();
@@ -1250,7 +1266,7 @@ private:
                     emit(operation.operands, operation.op);
                 }
                 counts_.kept += path_.size() + 1;
-                write("n\n");
+                put("n\n");
                 path_.clear();
                 clip_ = false;
                 operands_.clear();
@@ -1260,10 +1276,16 @@ private:
         }
 
         bool keep = keeps(category);
+        QPDFObjectHandle form;
         if (category == OpCategory::XObjects && !keep && preset_.filterForms) {
-            keep = keepFormDraw();
+            form = drawnForm();
+            keep = static_cast<bool>(form);
         }
         if (keep) {
+            if (form) {
+                // emit writes the name operand first, at the current offset
+                draws_.push_back({written_, operands_[0].getRawValue().size(), operands_[0].getValue(), form});
+            }
             emit(operands_, token);
             ++counts_.kept;
         } else {
@@ -1272,25 +1294,21 @@ private:
         operands_.clear();
     }
 
-    // Whether a `Do` draws a form XObject; records the form if so.
-    bool keepFormDraw() {
+    // The form XObject a `Do` draws; null for anything else.
+    QPDFObjectHandle drawnForm() {
         if (operands_.size() != 1 || operands_[0].getType() != QPDFTokenizer::tt_name) {
-            return false;
+            return {};
         }
         QPDFObjectHandle xobject = xobjects_.getKeyIfDict(operands_[0].getValue());
-        if (!xobject.isFormXObject()) {
-            return false;
-        }
-        formsDrawn_.push_back(xobject);
-        return true;
+        return xobject.isFormXObject() ? xobject : QPDFObjectHandle();
     }
 
     void endInlineImage() {
         inlineImage_ = false;
         if (keeps(OpCategory::InlineImages)) {
             for (size_t i = 0; i < inlineImageTokens_.size(); ++i) {
-                writeToken(inlineImageTokens_[i]);
-                write(i + 1 < inlineImageTokens_.size() ? " " : "\n");
+                putToken(inlineImageTokens_[i]);
+                put(i + 1 < inlineImageTokens_.size() ? " " : "\n");
             }
             ++counts_.kept;
         } else {
@@ -1307,17 +1325,29 @@ private:
 
     void emit(std::vector<QPDFTokenizer::Token> const& operands, QPDFTokenizer::Token const& op) {
         for (QPDFTokenizer::Token const& operand : operands) {
-            writeToken(operand);
-            write(" ");
+            putToken(operand);
+            put(" ");
         }
-        writeToken(op);
-        write("\n");
+        putToken(op);
+        put("\n");
+    }
+
+    // Every write goes through these two, so that written_ is the offset in the output.
+    void put(std::string const& text) {
+        write(text);
+        written_ += text.size();
+    }
+
+    void putToken(QPDFTokenizer::Token const& token) {
+        writeToken(token);  // writes token.getRawValue()
+        written_ += token.getRawValue().size();
     }
 
     ContentFilterPreset const& preset_;
     QPDFObjectHandle xobjects_;
-    std::vector<QPDFObjectHandle>& formsDrawn_;
+    std::vector<FormDraw>& draws_;
     ContentFilterCounts& counts_;
+    size_t written_ = 0;
     std::vector<QPDFTokenizer::Token> operands_;
     std::vector<Operation> path_;  // path construction awaiting its painting operator
     bool clip_ = false;
@@ -1325,72 +1355,386 @@ private:
     std::vector<QPDFTokenizer::Token> inlineImageTokens_;
 };
 
-// One filterContent call: reads every stream first (read), replaces them
-// afterwards (apply).
+// One filterContent call: findSharedForms and read look at the document,
+// apply changes it.
+//
+// A form XObject is filtered once for all its uses, except where sharing the
+// result would change what something else shows:
+// - A form whose filtered content can depend on the page it is drawn on (it
+//   has no /Resources and resolves names in the page's, or it draws such a
+//   form) is filtered once per page context. Where the results differ, the
+//   page draws its own copy.
+// - A form that is also used outside the content of pages and the forms
+//   they draw (an annotation appearance, a pattern, a soft mask, a Type 3
+//   glyph, ...) keeps its content; the pages draw a filtered copy.
+// A copy is drawn under a new name, added to the /XObject dictionary the
+// drawing stream resolves names in. Identical results share one stream.
 class ContentFilterRun {
 public:
     ContentFilterRun(QPDF& qpdf, ContentFilterPreset const& preset)
         : qpdf_(qpdf), preset_(preset), pages_(QPDFPageDocumentHelper(qpdf).getAllPages()) {}
 
-    void read() {
-        for (QPDFPageObjectHelper& page : pages_) {
-            // A form without /Resources uses the page's (ISO 32000-1 §7.8.3),
-            // as in ImagePaintReader.
-            QPDFObjectHandle pageXObjects = page.getAttribute("/Resources", false).getKeyIfDict("/XObject");
-            std::vector<QPDFObjectHandle> drawn;
-            pageContents_.push_back(filtered(pageXObjects, drawn, [&](CategoryFilter& filter, Pipeline& out) {
-                page.filterContents(&filter, &out);
-            }));
-            // Worklist instead of recursion: form nesting stays off the small WASM call stack.
-            while (!drawn.empty()) {
-                QPDFObjectHandle form = drawn.back();
-                drawn.pop_back();
-                if (!formSeen_.insert(form.getObjGen()).second) {
-                    continue;
+    // Finds the forms used outside the content of pages and drawn forms: a
+    // reference to a form anywhere but in the /XObject dictionary of the
+    // /Resources of a page, a page tree node or a form, and every form such a
+    // form draws. Reads every object of the file.
+    void findSharedForms() {
+        enum class Slot { Other, Owner, Resources, XObjects };
+        auto dictOf = [](QPDFObjectHandle const& object) { return object.isStream() ? object.getDict() : object; };
+        auto drawsContent = [](QPDFObjectHandle const& object) {
+            return object.isPageObject() || object.isPagesObject() || object.isFormXObject();
+        };
+        std::vector<QPDFObjectHandle> objects = qpdf_.getAllObjects();
+
+        // /Resources and /XObject dictionaries that are objects of their own, by who uses them.
+        std::set<QPDFObjGen> contentResources, otherResources, contentXObjects, otherXObjects;
+        for (QPDFObjectHandle const& object : objects) {
+            QPDFObjectHandle resources = dictOf(object).getKeyIfDict("/Resources");
+            if (!resources.isDictionary()) {
+                continue;
+            }
+            bool const content = drawsContent(object);
+            if (resources.isIndirect()) {
+                (content ? contentResources : otherResources).insert(resources.getObjGen());
+            }
+            QPDFObjectHandle xobjects = resources.getKeyIfDict("/XObject");
+            if (xobjects.isIndirect()) {
+                (content ? contentXObjects : otherXObjects).insert(xobjects.getObjGen());
+            }
+        }
+
+        std::vector<QPDFObjectHandle> todo;
+        for (QPDFObjectHandle const& object : objects) {
+            QPDFObjGen const og = object.getObjGen();
+            Slot start = drawsContent(object) ? Slot::Owner : Slot::Other;
+            if (contentResources.count(og) && !otherResources.count(og)) {
+                start = Slot::Resources;
+            } else if (contentXObjects.count(og) && !otherXObjects.count(og)) {
+                start = Slot::XObjects;
+            }
+            std::vector<std::pair<QPDFObjectHandle, Slot>> stack{{dictOf(object), start}};
+            while (!stack.empty()) {
+                QPDFObjectHandle const container = stack.back().first;
+                Slot const slot = stack.back().second;
+                stack.pop_back();
+                auto visit = [&](QPDFObjectHandle const& value, Slot child) {
+                    if (value.isIndirect()) {
+                        if (value.isFormXObject() && slot != Slot::XObjects && shared_.insert(value.getObjGen()).second) {
+                            todo.push_back(value);
+                        }
+                    } else if (value.isDictionary() || value.isArray()) {
+                        stack.emplace_back(value, child);
+                    }
+                };
+                if (container.isDictionary()) {
+                    for (auto const& [key, value] : container.getDictAsMap()) {
+                        Slot child = Slot::Other;
+                        if (slot == Slot::Owner && key == "/Resources") {
+                            child = Slot::Resources;
+                        } else if (slot == Slot::Resources && key == "/XObject") {
+                            child = Slot::XObjects;
+                        }
+                        visit(value, child);
+                    }
+                } else if (container.isArray()) {
+                    for (QPDFObjectHandle const& item : container.getArrayAsVector()) {
+                        visit(item, Slot::Other);
+                    }
                 }
-                QPDFObjectHandle resources = form.getDict().getKey("/Resources");
-                QPDFObjectHandle xobjects = resources.isDictionary() ? resources.getKeyIfDict("/XObject") : pageXObjects;
-                std::string content = filtered(xobjects, drawn, [&](CategoryFilter& filter, Pipeline& out) {
-                    form.filterAsContents(&filter, &out);
-                });
-                formContents_.push_back({form, std::move(content)});
+            }
+        }
+        // What a shared form draws is shared too: its original content stays.
+        while (!todo.empty()) {
+            QPDFObjectHandle form = todo.back();
+            todo.pop_back();
+            for (QPDFObjectHandle const& child : formsIn(form.getDict().getKeyIfDict("/Resources"))) {
+                if (shared_.insert(child.getObjGen()).second) {
+                    todo.push_back(child);
+                }
             }
         }
     }
 
+    void read() {
+        findPageDependentForms();
+        for (size_t i = 0; i < pages_.size(); ++i) {
+            readPage(i);
+        }
+    }
+
     void apply() {
+        // Every stream first: a renamed draw points at a stream another variant may be.
+        std::map<std::pair<QPDFObjGen, size_t>, QPDFObjectHandle> streams;
+        for (auto& [og, form] : forms_) {
+            for (size_t v = 0; v < form.variants.size(); ++v) {
+                streams[{og, v}] = inPlace({og, v}) ? form.original : form.original.copyStream();
+            }
+        }
+        auto streamOf = [&](Use const& use) { return streams.at({use.form, use.variant}); };
+        for (auto& [og, form] : forms_) {
+            for (size_t v = 0; v < form.variants.size(); ++v) {
+                Variant const& variant = form.variants[v];
+                QPDFObjectHandle stream = streams.at({og, v});
+                stream.replaceStreamData(variant.content, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+                if (variant.renames.empty()) {
+                    continue;
+                }
+                QPDFObjectHandle names = namesOf(form.original, stream, variant.pageXObjects);
+                for (Rename const& rename : variant.renames) {
+                    names.replaceKey(rename.name, streamOf(rename.use));
+                }
+            }
+        }
         for (size_t i = 0; i < pages_.size(); ++i) {
             pages_[i].getObjectHandle().replaceKey("/Contents", QPDFObjectHandle::newStream(&qpdf_, pageContents_[i]));
-        }
-        for (auto& [form, content] : formContents_) {
-            form.replaceStreamData(content, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+            for (Rename const& rename : pageRenames_[i]) {
+                pageXObjects_[i].replaceKey(rename.name, streamOf(rename.use));
+            }
         }
     }
 
     val report() const {
+        size_t formStreams = 0;
+        for (auto const& [og, form] : forms_) {
+            formStreams += form.variants.size();
+        }
         val result = val::object();
         result.set("pageStreams", static_cast<double>(pageContents_.size()));
-        result.set("formStreams", static_cast<double>(formContents_.size()));
+        result.set("formStreams", static_cast<double>(formStreams));
         result.set("operatorsKept", static_cast<double>(counts_.kept));
         result.set("operatorsRemoved", static_cast<double>(counts_.removed));
         return result;
     }
 
 private:
+    // Which variant of a form one use draws.
+    struct Use {
+        QPDFObjGen form;
+        size_t variant;
+    };
+    // A draw in a filtered stream that must name another variant: `name` is
+    // added to the /XObject dictionary the stream resolves names in.
+    struct Rename {
+        std::string name;
+        Use use;
+    };
+    struct Variant {
+        std::string content;
+        std::vector<Rename> renames;
+        QPDFObjectHandle pageXObjects;  // where names resolve if the form has no /Resources
+    };
+    struct FilteredForm {
+        QPDFObjectHandle original;
+        std::vector<Variant> variants;  // variant 0 replaces the original's content unless it is shared
+    };
+    struct Filtered {
+        std::string content;
+        std::vector<FormDraw> draws;
+        ContentFilterCounts counts;
+    };
+    struct Frame {
+        QPDFObjectHandle form;  // null for the page itself
+        std::string key;
+        QPDFObjectHandle xobjects;
+        bool filtered = false;
+        Filtered result;
+    };
+
+    static std::vector<QPDFObjectHandle> formsIn(QPDFObjectHandle const& resources) {
+        std::vector<QPDFObjectHandle> forms;
+        QPDFObjectHandle xobjects = resources.getKeyIfDict("/XObject");
+        if (xobjects.isDictionary()) {
+            for (auto const& [name, xobject] : xobjects.getDictAsMap()) {
+                if (xobject.isFormXObject()) {
+                    forms.push_back(xobject);
+                }
+            }
+        }
+        return forms;
+    }
+
+    // Forms whose filtered content can depend on the page: those without
+    // /Resources, and those that draw one through their own resources.
+    void findPageDependentForms() {
+        std::map<QPDFObjGen, std::vector<QPDFObjGen>> drawnBy;
+        std::set<QPDFObjGen> seen;
+        std::vector<QPDFObjectHandle> todo;
+        for (QPDFPageObjectHelper& page : pages_) {
+            for (QPDFObjectHandle const& form : formsIn(page.getAttribute("/Resources", false))) {
+                todo.push_back(form);
+            }
+        }
+        while (!todo.empty()) {
+            QPDFObjectHandle form = todo.back();
+            todo.pop_back();
+            if (!seen.insert(form.getObjGen()).second) {
+                continue;
+            }
+            QPDFObjectHandle resources = form.getDict().getKey("/Resources");
+            if (!resources.isDictionary()) {
+                pageDependent_.insert(form.getObjGen());
+                continue;
+            }
+            for (QPDFObjectHandle const& child : formsIn(resources)) {
+                drawnBy[child.getObjGen()].push_back(form.getObjGen());
+                todo.push_back(child);
+            }
+        }
+        std::vector<QPDFObjGen> queue(pageDependent_.begin(), pageDependent_.end());
+        while (!queue.empty()) {
+            QPDFObjGen child = queue.back();
+            queue.pop_back();
+            for (QPDFObjGen const& parent : drawnBy[child]) {
+                if (pageDependent_.insert(parent).second) {
+                    queue.push_back(parent);
+                }
+            }
+        }
+    }
+
+    // Filters a page and, depth first, the forms it draws (an explicit stack:
+    // form nesting stays off the small WASM call stack). A stream is finished
+    // after the forms it draws, so that it knows which variant each draw needs.
+    void readPage(size_t index) {
+        QPDFPageObjectHelper& page = pages_[index];
+        // A form without /Resources uses the page's (ISO 32000-1 §7.8.3), as in ImagePaintReader.
+        QPDFObjectHandle resources = page.getAttribute("/Resources", false);
+        QPDFObjectHandle pageXObjects = resources.getKeyIfDict("/XObject");
+        std::string const context = resources.isIndirect() ? "r" + resources.getObjGen().unparse(' ')
+                                    : pageXObjects.isIndirect() ? "x" + pageXObjects.getObjGen().unparse(' ')
+                                                                : "p" + std::to_string(index);
+        pageXObjects_.push_back(pageXObjects);
+
+        std::vector<Frame> stack;
+        stack.push_back({QPDFObjectHandle(), "", pageXObjects});
+        while (!stack.empty()) {
+            if (!stack.back().filtered) {
+                Frame& frame = stack.back();
+                frame.filtered = true;
+                frame.result = filtered(frame.xobjects, [&](CategoryFilter& filter, Pipeline& out) {
+                    if (frame.form) {
+                        frame.form.filterAsContents(&filter, &out);
+                    } else {
+                        page.filterContents(&filter, &out);
+                    }
+                });
+                std::vector<Frame> children;
+                for (FormDraw const& draw : frame.result.draws) {
+                    std::string key = useKey(draw.form, context);
+                    if (uses_.count(key) || !started_.insert(key).second) {
+                        continue;  // done, or being filtered (a form that draws itself)
+                    }
+                    QPDFObjectHandle own = draw.form.getDict().getKey("/Resources");
+                    children.push_back({draw.form, key, own.isDictionary() ? own.getKeyIfDict("/XObject") : pageXObjects});
+                }
+                for (Frame& child : children) {
+                    stack.push_back(std::move(child));  // frame is invalid from here
+                }
+                continue;
+            }
+            Frame frame = std::move(stack.back());
+            stack.pop_back();
+            std::vector<Rename> renames;
+            std::string content = pointDrawsAtVariants(frame, context, renames);
+            if (!frame.form) {
+                pageContents_.push_back(std::move(content));
+                pageRenames_.push_back(std::move(renames));
+                counts_ += frame.result.counts;
+                continue;
+            }
+            QPDFObjGen const og = frame.form.getObjGen();
+            FilteredForm& form = forms_[og];
+            form.original = frame.form;
+            size_t variant = 0;
+            while (variant < form.variants.size() && form.variants[variant].content != content) {
+                ++variant;
+            }
+            if (variant == form.variants.size()) {
+                form.variants.push_back({std::move(content), std::move(renames), pageXObjects});
+                counts_ += frame.result.counts;  // counted per stream written
+            }
+            uses_[frame.key] = {og, variant};
+        }
+    }
+
+    // The filtered content of a frame, each draw naming the variant it needs.
+    std::string pointDrawsAtVariants(Frame const& frame, std::string const& context, std::vector<Rename>& renames) {
+        std::string content = frame.result.content;
+        std::map<std::string, std::string> nameOf;  // use key -> new name in this stream
+        auto const& draws = frame.result.draws;
+        for (auto draw = draws.rbegin(); draw != draws.rend(); ++draw) {  // from the end: offsets stay valid
+            auto use = uses_.find(useKey(draw->form, context));
+            if (use == uses_.end() || inPlace(use->second)) {
+                continue;
+            }
+            std::string& name = nameOf[use->first];
+            if (name.empty()) {
+                name = freshName(draw->name, frame.xobjects);
+                renames.push_back({name, use->second});
+            }
+            content.replace(draw->offset, draw->length, QPDFObjectHandle::newName(name).unparse());
+        }
+        return content;
+    }
+
+    std::string freshName(std::string const& base, QPDFObjectHandle const& xobjects) {
+        std::string name;
+        do {
+            name = base + "_tf" + std::to_string(++names_);
+        } while (xobjects.isDictionary() && xobjects.hasKey(name));
+        return name;
+    }
+
+    // Uses of a page-dependent form are told apart by page context.
+    std::string useKey(QPDFObjectHandle const& form, std::string const& context) const {
+        QPDFObjGen const og = form.getObjGen();
+        return og.unparse(' ') + (pageDependent_.count(og) ? "|" + context : "");
+    }
+
+    bool inPlace(Use const& use) const {
+        return use.variant == 0 && !shared_.count(use.form);
+    }
+
+    // The /XObject dictionary a written form variant resolves names in. A
+    // copy with renames gets dictionaries of its own, so the original keeps its.
+    static QPDFObjectHandle namesOf(QPDFObjectHandle const& original, QPDFObjectHandle& stream,
+                                    QPDFObjectHandle const& pageXObjects) {
+        QPDFObjectHandle resources = original.getDict().getKey("/Resources");
+        if (!resources.isDictionary()) {
+            return pageXObjects;
+        }
+        if (stream.isSameObjectAs(original)) {
+            return resources.getKey("/XObject");
+        }
+        QPDFObjectHandle ownResources = resources.shallowCopy();
+        QPDFObjectHandle ownXObjects = resources.getKey("/XObject").shallowCopy();
+        ownResources.replaceKey("/XObject", ownXObjects);
+        stream.getDict().replaceKey("/Resources", ownResources);
+        return ownXObjects;
+    }
+
     template <typename Run>
-    std::string filtered(QPDFObjectHandle const& xobjects, std::vector<QPDFObjectHandle>& drawn, Run&& run) {
-        CategoryFilter filter(preset_, xobjects, drawn, counts_);
+    Filtered filtered(QPDFObjectHandle const& xobjects, Run&& run) {
+        Filtered result;
+        CategoryFilter filter(preset_, xobjects, result.draws, result.counts);
         Pl_Buffer out("filtered content");
         run(filter, out);
-        return out.getString();
+        result.content = out.getString();
+        return result;
     }
 
     QPDF& qpdf_;
     ContentFilterPreset const& preset_;
     std::vector<QPDFPageObjectHelper> pages_;
     std::vector<std::string> pageContents_;
-    std::vector<std::pair<QPDFObjectHandle, std::string>> formContents_;
-    std::set<QPDFObjGen> formSeen_;
+    std::vector<std::vector<Rename>> pageRenames_;
+    std::vector<QPDFObjectHandle> pageXObjects_;
+    std::map<QPDFObjGen, FilteredForm> forms_;
+    std::map<std::string, Use> uses_;
+    std::set<std::string> started_;
+    std::set<QPDFObjGen> shared_;
+    std::set<QPDFObjGen> pageDependent_;
+    size_t names_ = 0;
     ContentFilterCounts counts_;
 };
 
@@ -1894,6 +2238,8 @@ public:
                 return makeError("Unknown content filter preset: " + presetName, "invalid_argument");
             }
             ContentFilterRun run(*qpdf_, *preset);
+            // Warnings about objects that are not content (findSharedForms reads them all) are not this call's.
+            run.findSharedForms();
             size_t const warningsBefore = qpdf_->numWarnings();
             try {
                 run.read();

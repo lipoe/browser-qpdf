@@ -542,7 +542,11 @@ Other values (wrong type, `0`, empty names, out of range) fail with `INVALID_INP
 Since 0.5.0. Filter the content streams of every page, and of the form
 XObjects they draw, with a preset. The document is changed in place;
 `writePdf()` writes the result. Each form XObject is filtered once however
-often it is drawn.
+often it is drawn, with two exceptions, where the page draws a filtered copy
+under a new name: a form without `/Resources` whose filtered content differs
+between the pages that draw it (its names resolve in each page's resources),
+and a form that is also used outside page content (e.g. as an annotation
+appearance), which keeps its content there.
 
 Presets (`options.preset`):
 - `'text'` — keeps what reading text needs. Kept operator categories
