@@ -235,7 +235,7 @@ describe('filterContent (real WASM, Node)', () => {
 
     it('the wrapper itself rejects an unknown preset as invalid_argument', async () => {
         const raw = await withRawWrapper((wrapper) => {
-            wrapper.loadPdf(loadFixture('content-filter.pdf'));
+            wrapper.loadPdf(loadFixture('content-filter.pdf'), {});
             return wrapper.filterContent({ preset: 'image' });
         });
         expect(raw).toEqual({
@@ -243,6 +243,14 @@ describe('filterContent (real WASM, Node)', () => {
             kind: 'invalid_argument',
             error: 'Unknown content filter preset: image',
         });
+    });
+
+    it('the wrapper itself rejects options without a preset as invalid_argument', async () => {
+        const raw = await withRawWrapper((wrapper) => {
+            wrapper.loadPdf(loadFixture('content-filter.pdf'), {});
+            return wrapper.filterContent({});
+        });
+        expect(raw).toEqual({ success: false, kind: 'invalid_argument', error: 'content filter options: preset is required' });
     });
 
     it('a closed document reports DISPOSED', () => {
@@ -415,6 +423,52 @@ describe('filterContent on a form reached on two paths, in either order (real WA
     });
 });
 
+describe('filterContent on forms without resources that several pages draw alike (real WASM, Node)', () => {
+    let api: QpdfImageStreams;
+
+    beforeAll(async () => {
+        api = await createQpdfImageStreams();
+    });
+
+    const plain = { preserveEncryption: false, compressStreams: false, objectStreams: 'disable' } as const;
+
+    function filter() {
+        const doc = unwrap(api.loadPdf(loadFixture('content-filter-page-names.pdf')));
+        const before = whatIsDrawn(unwrap(doc.writePdf(plain)));
+        const report = unwrap(doc.filterContent({ preset: 'text' }));
+        const written = unwrap(doc.writePdf(plain));
+        doc.close();
+        return { before, after: whatIsDrawn(written), report, written };
+    }
+
+    it('the fixture draws what generate-fixtures.mjs describes', () => {
+        const { before } = filter();
+        expect(before.map((p) => p.page.texts)).toEqual([
+            ['Page A', 'In G', 'In H', 'Shared'],
+            ['Page B', 'In G', 'In H', 'Text form', 'Shared'],
+            ['Page C', 'In G', 'In H', 'Text form', 'Shared'],
+        ]);
+        expect(before.map((p) => p.page.paints)).toEqual([3, 4, 4]);
+        expect(before[0].appearances.map((a) => [a.texts, a.paints])).toEqual([[['Shared'], 1]]);
+    });
+
+    it('every page that draws the same copy can resolve the names it uses', () => {
+        const { before, after } = filter();
+        expect(after.map((p) => p.page.texts)).toEqual(before.map((p) => p.page.texts));
+        expect(after.map((p) => p.page.paints)).toEqual([0, 0, 0]);
+        expect(after[0].appearances).toEqual(before[0].appearances);
+    });
+
+    it('pages B and C share their copies, and the result is a fixed point', () => {
+        const { report, written } = filter();
+        // G and H as on page A (in place) and as on pages B and C (copies), T (in place), S (copy: also the appearance)
+        expect(report).toMatchObject({ pageStreams: 3, formStreams: 6 });
+        const again = unwrap(api.loadPdf(written));
+        expect(unwrap(again.filterContent({ preset: 'text' }))).toMatchObject({ operatorsRemoved: 0 });
+        again.close();
+    });
+});
+
 describe('removeDocumentParts (real WASM, Node)', () => {
     let api: QpdfImageStreams;
 
@@ -487,7 +541,7 @@ describe('removeDocumentParts (real WASM, Node)', () => {
         doc.close();
 
         const raw = await withRawWrapper((wrapper) => {
-            wrapper.loadPdf(loadFixture('content-filter.pdf'));
+            wrapper.loadPdf(loadFixture('content-filter.pdf'), {});
             const result = wrapper.removeDocumentParts(['metadata', 'bogus']);
             const written = Buffer.from(wrapper.writePdf({ preserveEncryption: false }) as Uint8Array).toString('latin1');
             return { result, keepsMetadata: written.includes('/Metadata') };
@@ -506,7 +560,7 @@ describe('removeDocumentParts (real WASM, Node)', () => {
         ['null in the array', ['metadata', null], 'document parts must be strings'],
     ])('the wrapper itself rejects %s as invalid_argument and removes nothing', async (_, parts, error) => {
         const raw = await withRawWrapper((wrapper) => {
-            wrapper.loadPdf(loadFixture('content-filter.pdf'));
+            wrapper.loadPdf(loadFixture('content-filter.pdf'), {});
             const result = wrapper.removeDocumentParts(parts as never);
             const written = Buffer.from(wrapper.writePdf({ preserveEncryption: false }) as Uint8Array).toString('latin1');
             return { result, keepsMetadata: written.includes('/Metadata') };

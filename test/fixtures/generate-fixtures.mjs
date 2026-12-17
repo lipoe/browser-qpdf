@@ -971,6 +971,36 @@ function generateContentFilterFormPaths() {
   ]);
 }
 
+/**
+ * Forms without /Resources whose filtered content is the same on several
+ * pages, each page with a /Resources dictionary of its own (direct). G (9)
+ * draws H (10) and S (13); H draws /X: an image (11) on page A, the form T
+ * (12) with "Text form" on pages B and C. S is also the appearance of an
+ * annotation on page A, so the pages draw a copy of it.
+ */
+function generateContentFilterPageNames() {
+  const font = `/Font << /F1 ${ref(15)} >>`;
+  const text = (s, size = 6) => `BT /F1 ${size} Tf (${s}) Tj ET`;
+  const resources = (x) => `${font} /XObject << /G ${ref(9)} /H ${ref(10)} /X ${ref(x)} /S ${ref(13)} >>`;
+  return buildPdf([
+    catalog(),
+    pages([3, 4, 5]),
+    page({ contents: 6, resources: resources(11) }).replace(/ >>$/, ` /Annots [${ref(14)}] >>`),
+    page({ contents: 7, resources: resources(12) }),
+    page({ contents: 8, resources: resources(12) }),
+    contentStream(`${text('Page A', 12)} /G Do`),
+    contentStream(`${text('Page B', 12)} /G Do`),
+    contentStream(`${text('Page C', 12)} /G Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In G')} 0 0 5 5 re f /H Do /S Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In H')} 0 0 5 5 re f /X Do`),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    formXObject(`/BBox [0 0 20 20] /Resources << ${font} >>`, `${text('Text form')} 0 0 5 5 re f`),
+    formXObject(`/BBox [0 0 20 20] /Resources << ${font} >>`, `${text('Shared')} 0 0 5 5 re f`),
+    `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /P ${ref(3)} /AP << /N ${ref(13)} >> >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -1026,6 +1056,7 @@ const fixtures = [
   { name: 'content-filter.pdf', generate: generateContentFilter },
   { name: 'content-filter-shared-forms.pdf', generate: generateContentFilterSharedForms },
   { name: 'content-filter-form-paths.pdf', generate: generateContentFilterFormPaths },
+  { name: 'content-filter-page-names.pdf', generate: generateContentFilterPageNames },
 ];
 
 for (const fixture of fixtures) {

@@ -1479,9 +1479,10 @@ public:
                 if (variant.renames.empty()) {
                     continue;
                 }
-                QPDFObjectHandle names = namesOf(form.original, stream, variant.pageXObjects);
-                for (Rename const& rename : variant.renames) {
-                    names.replaceKey(rename.name, streamOf(rename.use));
+                for (QPDFObjectHandle names : namesOf(form.original, stream, variant.pageXObjects)) {
+                    for (Rename const& rename : variant.renames) {
+                        names.replaceKey(rename.name, streamOf(rename.use));
+                    }
                 }
             }
         }
@@ -1521,7 +1522,10 @@ private:
     struct Variant {
         std::string content;
         std::vector<Rename> renames;
-        QPDFObjectHandle pageXObjects;  // where names resolve if the form has no /Resources
+        // Where names resolve if the form has no /Resources: the /XObject
+        // dictionary of every page that draws this variant. Equal content
+        // means its renames were checked against each of them.
+        std::vector<QPDFObjectHandle> pageXObjects;
     };
     struct FilteredForm {
         QPDFObjectHandle original;
@@ -1662,8 +1666,14 @@ private:
                 ++variant;
             }
             if (variant == form.variants.size()) {
-                form.variants.push_back({std::move(content), std::move(renames), pageXObjects});
+                form.variants.push_back({std::move(content), std::move(renames), {}});
                 counts_ += frame.result.counts;  // counted per stream written
+            }
+            std::vector<QPDFObjectHandle>& dictionaries = form.variants[variant].pageXObjects;
+            bool const known = std::any_of(dictionaries.begin(), dictionaries.end(),
+                                           [&](QPDFObjectHandle const& d) { return d.isSameObjectAs(pageXObjects); });
+            if (!known && pageXObjects.isDictionary()) {
+                dictionaries.push_back(pageXObjects);
             }
             uses_[frame.key] = {og, variant};
         }
@@ -1714,22 +1724,23 @@ private:
         return use.variant == 0 && !shared_.count(use.form);
     }
 
-    // The /XObject dictionary a written form variant resolves names in. A
-    // copy with renames gets dictionaries of its own, so the original keeps its.
-    static QPDFObjectHandle namesOf(QPDFObjectHandle const& original, QPDFObjectHandle& stream,
-                                    QPDFObjectHandle const& pageXObjects) {
+    // The /XObject dictionaries a written form variant resolves names in: its
+    // own, or for a form without /Resources those of the pages that draw it.
+    // A copy with renames gets dictionaries of its own, so the original keeps its.
+    static std::vector<QPDFObjectHandle> namesOf(QPDFObjectHandle const& original, QPDFObjectHandle& stream,
+                                                 std::vector<QPDFObjectHandle> const& pageXObjects) {
         QPDFObjectHandle resources = original.getDict().getKey("/Resources");
         if (!resources.isDictionary()) {
             return pageXObjects;
         }
         if (stream.isSameObjectAs(original)) {
-            return resources.getKey("/XObject");
+            return {resources.getKey("/XObject")};
         }
         QPDFObjectHandle ownResources = resources.shallowCopy();
         QPDFObjectHandle ownXObjects = resources.getKey("/XObject").shallowCopy();
         ownResources.replaceKey("/XObject", ownXObjects);
         stream.getDict().replaceKey("/Resources", ownResources);
-        return ownXObjects;
+        return {ownXObjects};
     }
 
     template <typename Run>
@@ -2250,7 +2261,11 @@ public:
     val filterContent(val options) {
         return withDocument([&]() {
             checkOptionKeys(options, CONTENT_FILTER_OPTION_KEYS, "content filter options");
-            std::string const presetName = stringOption(options, "preset").value_or("");
+            std::optional<std::string> const presetOption = stringOption(options, "preset");
+            if (!presetOption) {
+                return makeError("content filter options: preset is required", "invalid_argument");
+            }
+            std::string const& presetName = *presetOption;
             std::optional<ContentFilterPreset> preset = contentFilterPreset(presetName);
             if (!preset) {
                 return makeError("Unknown content filter preset: " + presetName, "invalid_argument");
