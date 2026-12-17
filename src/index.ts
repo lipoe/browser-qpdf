@@ -261,15 +261,15 @@ function validateMetadata(metadata?: Partial<ImageMetadata>): Result<never> | un
         if (value === undefined) continue;
         if (typeof value !== 'string')
             return invalidInput(`Invalid metadata: ${field} must be a string`);
-        // '' is the wire format for "keep original" and never a valid name
-        if (toWrapperName(value) === '')
+        // a PDF name is never empty, with or without its slash
+        if (withoutSlash(value) === '')
             return invalidInput(`Invalid metadata: ${field} must not be empty (omit it to keep the original)`);
     }
     return undefined;
 }
 
 /** PDF name without its leading slash (names are accepted with or without one). */
-function toWrapperName(name: string): string {
+function withoutSlash(name: string): string {
     return name.startsWith('/') ? name.slice(1) : name;
 }
 

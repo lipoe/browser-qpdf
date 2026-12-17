@@ -13,7 +13,7 @@
 
 import { describe, it, expect, beforeAll } from 'vitest';
 import { readdirSync } from 'node:fs';
-import { createQpdfImageStreams, type QpdfImageStreams } from '../../src/index.js';
+import { createQpdfImageStreams, type DecodeLevel, type QpdfImageStreams } from '../../src/index.js';
 import { OPTION_KEYS } from '../../src/options.js';
 import { FIXTURES_DIR, loadFixture, readJson, unwrap, withRawWrapper, type RawWrapper } from './helpers.js';
 
@@ -148,12 +148,31 @@ describe('Omitted options leave qpdf defaults; deprecated methods equal their re
         expect(compared).toBeGreaterThan(50);
     });
 
-    it('getRawStreamData returns the stored bytes; getStreamData at level none only succeeds for unfiltered streams', () => {
+    it('getRawStreamData returns the stored bytes; getStreamData at level none fails', () => {
         const doc = unwrap(api.loadPdf(loadFixture('jpeg-compressed.pdf')));
         const [jpeg] = unwrap(doc.getImages());
         const stored = unwrap(doc.getRawStreamData(jpeg.objId, jpeg.generation));
         expect([...stored.subarray(0, 2)]).toEqual([0xff, 0xd8]); // JPEG SOI: DCTDecode not removed
         expect(doc.getStreamData(jpeg.objId, jpeg.generation, { decodeLevel: 'none' })).toMatchObject({ ok: false });
+        doc.close();
+    });
+
+    it('each decode level removes exactly the filters qpdf gives it', () => {
+        // decode-levels.pdf: 5 unfiltered, 6 Flate, 7 RunLength, 8 DCT (generate-fixtures.mjs)
+        const doc = unwrap(api.loadPdf(loadFixture('decode-levels.pdf')));
+        const decodes = (objId: number, decodeLevel?: DecodeLevel) => {
+            const result = doc.getStreamData(objId, 0, decodeLevel === undefined ? undefined : { decodeLevel });
+            if (!result.ok) return false;
+            return objId === 8 || Buffer.from(result.value).toString('latin1') === 'Decode levels';
+        };
+        const levels = [undefined, 'none', 'generalized', 'specialized', 'all'] as const;
+        expect(Object.fromEntries(levels.map((level) => [String(level), [5, 6, 7, 8].map((id) => decodes(id, level))]))).toEqual({
+            undefined: [true, true, false, false], // qpdf's default: generalized
+            none: [false, false, false, false], // qpdf filters nothing at none: getStreamData fails for every stream
+            generalized: [true, true, false, false],
+            specialized: [true, true, true, false],
+            all: [true, true, true, true],
+        });
         doc.close();
     });
 

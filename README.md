@@ -19,7 +19,7 @@ and for reducing PDFs to the content a task needs (content filter presets).
   as the transformation matrix at every `Do`, through nested form XObjects
 - Codec module `@lipoe/browser-qpdf/codecs`: raw samples and JPEG to pixels
   (`decodeSamples`, `applySoftMask`, `toImageBitmap`)
-- Read decoded or raw image stream data (0.1.0 routes, unchanged)
+- Read any stream's data at a qpdf decode level or as stored (`getStreamData`, `getRawStreamData`)
 - Replace image streams with new content and metadata
 - Content filter (`filterContent`): rewrite the content streams of pages and drawn form
   XObjects with a preset that keeps chosen operator categories (ISO 32000-1, Table 51);
@@ -451,7 +451,8 @@ cannot be fully decoded at that level. For images, prefer `readImage`.
 
 Options:
 - `decodeLevel` (qpdf `--decode-level`; qpdf's default: `'generalized'`) —
-  `'none'` removes no filter (so only unfiltered streams succeed),
+  `'none'` removes no filter; qpdf's `getStreamData` then fails for every
+  stream, also an unfiltered one (use `getRawStreamData` for the stored bytes),
   `'generalized'` general-purpose filters (Flate, LZW, ASCII85, ASCIIHex),
   `'specialized'` also lossless specialized ones (RunLength), `'all'` also
   lossy ones (DCT via libjpeg).

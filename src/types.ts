@@ -373,8 +373,9 @@ export interface PdfDocument {
     /**
      * Data of any stream object at a qpdf decode level
      * (QPDFObjectHandle::getStreamData). As in qpdf, it fails when the data
-     * cannot be fully decoded at that level: a filter above the level (at
-     * `none`: any filter) or one the qpdf build lacks. For the stored bytes
+     * cannot be fully decoded at that level: a filter above the level or one
+     * the qpdf build lacks. At `none` qpdf filters nothing, so the call fails
+     * for every stream, also an unfiltered one. For the stored bytes
      * use getRawStreamData(); for images, readImage() reports the stored
      * encoding.
      */

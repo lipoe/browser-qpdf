@@ -91,7 +91,7 @@ function writtenObjects(pdf: Uint8Array): WrittenObject[] {
 function writtenContents(api: QpdfImageStreams, pdf: Uint8Array): { pages: string[]; forms: string[] } {
     const doc = unwrap(api.loadPdf(pdf));
     const decoded = (id: number, generation: number) =>
-        Buffer.from(unwrap(doc.getImageStreamData(id, generation))).toString('latin1');
+        Buffer.from(unwrap(doc.getStreamData(id, generation))).toString('latin1');
     const pages: string[] = [];
     const forms: string[] = [];
     for (const object of writtenObjects(pdf)) {
@@ -189,7 +189,7 @@ describe('filterContent (real WASM, Node)', () => {
             const reloaded = unwrap(api.loadPdf(pdf));
             const page = writtenObjects(pdf).filter((object) => /\/Type \/Page\b/.test(object.dict))[2];
             const [, id, gen] = /\/Contents (\d+) (\d+) R/.exec(page.dict) ?? [];
-            const data = Buffer.from(unwrap(reloaded.getImageStreamData(Number(id), Number(gen)))).toString('latin1');
+            const data = Buffer.from(unwrap(reloaded.getStreamData(Number(id), Number(gen)))).toString('latin1');
             reloaded.close();
             return data;
         };
@@ -216,7 +216,7 @@ describe('filterContent (real WASM, Node)', () => {
     });
 
     it('an encrypted document is filtered once opened', () => {
-        const encrypted = unwrap(api.loadPdfWithPassword(loadFixture('aes256-user.pdf'), 'geheim'));
+        const encrypted = unwrap(api.loadPdf(loadFixture('aes256-user.pdf'), { password: 'geheim' }));
         expect(encrypted.filterContent({ preset: 'text' }).ok).toBe(true);
         const reloaded = unwrap(api.loadPdf(unwrap(encrypted.writePdf({ preserveEncryption: false }))));
         expect(unwrap(reloaded.isEncrypted())).toBe(false);

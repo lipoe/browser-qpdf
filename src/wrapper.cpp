@@ -211,16 +211,22 @@ static std::optional<int> positiveIntOption(val const& options, char const* key)
 }
 
 // A string option whose value must be one of `names`; returns its index.
-static std::optional<size_t> choiceOption(val const& options, char const* key, std::vector<std::string> const& names) {
+// The allowed values of an option, each name with the qpdf value it stands for.
+template <typename T>
+using Choices = std::vector<std::pair<std::string, T>>;
+
+template <typename T>
+static std::optional<T> choiceOption(val const& options, char const* key, Choices<T> const& choices) {
     auto value = stringOption(options, key);
     if (!value) {
         return std::nullopt;
     }
-    auto found = std::find(names.begin(), names.end(), *value);
-    if (found == names.end()) {
-        throw InvalidArgument(std::string(key) + ": unknown value " + *value);
+    for (auto const& [name, choice] : choices) {
+        if (name == *value) {
+            return choice;
+        }
     }
-    return static_cast<size_t>(found - names.begin());
+    throw InvalidArgument(std::string(key) + ": unknown value " + *value);
 }
 
 // A PDF name, with or without leading slash; returned with the slash.
@@ -246,11 +252,10 @@ static std::vector<std::string> const CONTENT_FILTER_OPTION_KEYS = {"preset"};
 
 // qpdf_stream_decode_level_e and qpdf_object_stream_e, by the names of
 // qpdf's command line (--decode-level, --object-streams).
-static std::vector<std::string> const DECODE_LEVELS = {"none", "generalized", "specialized", "all"};
-static qpdf_stream_decode_level_e const DECODE_LEVEL_VALUES[] = {
-    qpdf_dl_none, qpdf_dl_generalized, qpdf_dl_specialized, qpdf_dl_all};
-static std::vector<std::string> const OBJECT_STREAM_MODES = {"disable", "preserve", "generate"};
-static qpdf_object_stream_e const OBJECT_STREAM_MODE_VALUES[] = {qpdf_o_disable, qpdf_o_preserve, qpdf_o_generate};
+static Choices<qpdf_stream_decode_level_e> const DECODE_LEVELS = {
+    {"none", qpdf_dl_none}, {"generalized", qpdf_dl_generalized}, {"specialized", qpdf_dl_specialized}, {"all", qpdf_dl_all}};
+static Choices<qpdf_object_stream_e> const OBJECT_STREAM_MODES = {
+    {"preserve", qpdf_o_preserve}, {"disable", qpdf_o_disable}, {"generate", qpdf_o_generate}};
 
 // --- Exception boundary ---
 
@@ -1940,13 +1945,13 @@ public:
     val getStreamData(int objId, int generation, val options) {
         return withDocument([&]() {
             checkOptionKeys(options, GET_STREAM_DATA_OPTION_KEYS, "stream data options");
-            std::optional<size_t> level = choiceOption(options, "decodeLevel", DECODE_LEVELS);
+            std::optional<qpdf_stream_decode_level_e> level = choiceOption(options, "decodeLevel", DECODE_LEVELS);
             QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
             if (!obj.isStream()) {
                 return makeError(notAStream(objId, generation), "invalid_argument");
             }
             std::shared_ptr<Buffer> buf =
-                level ? obj.getStreamData(DECODE_LEVEL_VALUES[*level]) : obj.getStreamData();
+                level ? obj.getStreamData(*level) : obj.getStreamData();
 
             // Copy into member buffer so the typed_memory_view stays valid
             outputBuffer_.assign(buf->getBuffer(), buf->getBuffer() + buf->getSize());
@@ -2127,7 +2132,7 @@ public:
             checkOptionKeys(options, WRITE_OPTION_KEYS, "write options");
             std::optional<bool> preserveEncryption = boolOption(options, "preserveEncryption");
             std::optional<bool> compressStreams = boolOption(options, "compressStreams");
-            std::optional<size_t> objectStreams = choiceOption(options, "objectStreams", OBJECT_STREAM_MODES);
+            std::optional<qpdf_object_stream_e> objectStreams = choiceOption(options, "objectStreams", OBJECT_STREAM_MODES);
 
             QPDFWriter writer(*qpdf_);
             writer.setOutputMemory();
@@ -2138,7 +2143,7 @@ public:
                 writer.setCompressStreams(*compressStreams);
             }
             if (objectStreams) {
-                writer.setObjectStreamMode(OBJECT_STREAM_MODE_VALUES[*objectStreams]);
+                writer.setObjectStreamMode(*objectStreams);
             }
             // Use default decode level - QPDFWriter handles replaced streams correctly
             writer.write();

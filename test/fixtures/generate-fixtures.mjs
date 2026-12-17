@@ -1001,6 +1001,27 @@ function generateContentFilterPageNames() {
   ]);
 }
 
+/**
+ * One stream per kind of filter that the qpdf decode levels tell apart, each
+ * decoding to DECODE_LEVEL_TEXT (DCT: a 2x2 grey JPEG): unfiltered (5), Flate
+ * (6, generalized), RunLength (7, specialized), DCT (8, lossy: all only).
+ */
+const DECODE_LEVEL_TEXT = 'Decode levels';
+function generateDecodeLevels() {
+  const text = Buffer.from(DECODE_LEVEL_TEXT, 'latin1');
+  const runLength = Buffer.concat([Buffer.from([text.length - 1]), text, Buffer.from([128])]);
+  return buildPdf([
+    catalog(),
+    pages([3]),
+    page({ contents: 4, resources: '' }),
+    contentStream('q Q'),
+    stream('', text),
+    stream('/Filter /FlateDecode', deflateSync(text)),
+    stream('/Filter /RunLengthDecode', runLength),
+    imageXObject('/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode', createMinimalJpeg()),
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -1057,6 +1078,7 @@ const fixtures = [
   { name: 'content-filter-shared-forms.pdf', generate: generateContentFilterSharedForms },
   { name: 'content-filter-form-paths.pdf', generate: generateContentFilterFormPaths },
   { name: 'content-filter-page-names.pdf', generate: generateContentFilterPageNames },
+  { name: 'decode-levels.pdf', generate: generateDecodeLevels },
 ];
 
 for (const fixture of fixtures) {

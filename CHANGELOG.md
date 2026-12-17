@@ -31,7 +31,8 @@ keys make up a document part) stays inside; the API names intents.
 - `PdfDocument.getStreamData(objId, generation, { decodeLevel })`:
   `QPDFObjectHandle::getStreamData` at a qpdf decode level (`'none'`,
   `'generalized'`, `'specialized'`, `'all'`; default `'generalized'`) for any
-  stream. Exported types `DecodeLevel`, `StreamDataOptions`.
+  stream. As in qpdf, it fails at `'none'` for every stream. Exported types
+  `DecodeLevel`, `StreamDataOptions`.
 - `PdfDocument.getRawStreamData(objId, generation)`:
   `QPDFObjectHandle::getRawStreamData`.
 - Exported type `ImagesOptions` (the options of `getImages`, unchanged).

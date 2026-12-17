@@ -88,11 +88,11 @@ function cppStringList(name: string): string[] {
     return [...match[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
 }
 
-/** Number of entries of a `static <type> const NAME[] = {...};` array of wrapper.cpp. */
-function cppArrayLength(name: string): number {
-    const match = new RegExp(`static [\\w:]+ const ${name}\\[\\] = \\{([^}]*)\\};`).exec(CPP);
+/** A `static Choices<T> const NAME = {{"name", value}, ...};` table of wrapper.cpp: name -> qpdf value. */
+function cppChoices(name: string): Record<string, string> {
+    const match = new RegExp(`static Choices<\\w+> const ${name} = \\{([\\s\\S]*?)\\};`).exec(CPP);
     if (!match) throw new Error(`${name} not found in wrapper.cpp`);
-    return match[1].split(',').filter((entry) => entry.trim() !== '').length;
+    return Object.fromEntries([...match[1].matchAll(/\{"(\w+)", (\w+)\}/g)].map((m) => [m[1], m[2]]));
 }
 
 /** The methods bound in EMSCRIPTEN_BINDINGS: JS name -> C++ member name. */
@@ -320,14 +320,16 @@ describe('Rule 2: TypeScript and C++ know the same keys and values', () => {
         expect(sorted(declared)).toEqual(sorted(used));
     });
 
-    it('decodeLevel: the qpdf decode levels, each with its qpdf value', () => {
-        expect(sorted(cppStringList('DECODE_LEVELS'))).toEqual(sorted(OPTION_VALUES.decodeLevel));
-        expect(cppArrayLength('DECODE_LEVEL_VALUES')).toBe(OPTION_VALUES.decodeLevel.length);
+    it('decodeLevel: the qpdf decode levels, each name with the qpdf value of that name', () => {
+        const choices = cppChoices('DECODE_LEVELS');
+        expect(Object.keys(choices)).toEqual([...OPTION_VALUES.decodeLevel]);
+        for (const [name, value] of Object.entries(choices)) expect(value, name).toBe(`qpdf_dl_${name}`);
     });
 
-    it('objectStreams: the qpdf object stream modes, each with its qpdf value', () => {
-        expect(sorted(cppStringList('OBJECT_STREAM_MODES'))).toEqual(sorted(OPTION_VALUES.objectStreams));
-        expect(cppArrayLength('OBJECT_STREAM_MODE_VALUES')).toBe(OPTION_VALUES.objectStreams.length);
+    it('objectStreams: the qpdf object stream modes, each name with the qpdf value of that name', () => {
+        const choices = cppChoices('OBJECT_STREAM_MODES');
+        expect(Object.keys(choices)).toEqual([...OPTION_VALUES.objectStreams]);
+        for (const [name, value] of Object.entries(choices)) expect(value, name).toBe(`qpdf_o_${name}`);
     });
 
     it('preset: the presets contentFilterPreset defines', () => {
