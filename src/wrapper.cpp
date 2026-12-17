@@ -1594,7 +1594,9 @@ private:
 
     // Filters a page and, depth first, the forms it draws (an explicit stack:
     // form nesting stays off the small WASM call stack). A stream is finished
-    // after the forms it draws, so that it knows which variant each draw needs.
+    // after every form it draws, so that it knows which variant each draw
+    // needs: a form already scheduled by another draw is scheduled again on
+    // top, and the later frame, finding it finished, is dropped.
     void readPage(size_t index) {
         QPDFPageObjectHelper& page = pages_[index];
         // A form without /Resources uses the page's (ISO 32000-1 §7.8.3), as in ImagePaintReader.
@@ -1605,12 +1607,18 @@ private:
                                                                 : "p" + std::to_string(index);
         pageXObjects_.push_back(pageXObjects);
 
+        std::set<std::string> entered;  // filtered, not finished: the frames on the path to the top
         std::vector<Frame> stack;
         stack.push_back({QPDFObjectHandle(), "", pageXObjects});
         while (!stack.empty()) {
             if (!stack.back().filtered) {
                 Frame& frame = stack.back();
+                if (frame.form && uses_.count(frame.key)) {
+                    stack.pop_back();  // finished on another path
+                    continue;
+                }
                 frame.filtered = true;
+                entered.insert(frame.key);
                 frame.result = filtered(frame.xobjects, [&](CategoryFilter& filter, Pipeline& out) {
                     if (frame.form) {
                         frame.form.filterAsContents(&filter, &out);
@@ -1621,8 +1629,11 @@ private:
                 std::vector<Frame> children;
                 for (FormDraw const& draw : frame.result.draws) {
                     std::string key = useKey(draw.form, context);
-                    if (uses_.count(key) || !started_.insert(key).second) {
-                        continue;  // done, or being filtered (a form that draws itself)
+                    if (uses_.count(key)) {
+                        continue;
+                    }
+                    if (entered.count(key)) {
+                        throw UnreadableContent("form XObject " + draw.form.getObjGen().unparse(' ') + " draws itself");
                     }
                     QPDFObjectHandle own = draw.form.getDict().getKey("/Resources");
                     children.push_back({draw.form, key, own.isDictionary() ? own.getKeyIfDict("/XObject") : pageXObjects});
@@ -1634,6 +1645,7 @@ private:
             }
             Frame frame = std::move(stack.back());
             stack.pop_back();
+            entered.erase(frame.key);
             std::vector<Rename> renames;
             std::string content = pointDrawsAtVariants(frame, context, renames);
             if (!frame.form) {
@@ -1658,18 +1670,21 @@ private:
     }
 
     // The filtered content of a frame, each draw naming the variant it needs.
+    // Every form it draws is finished.
     std::string pointDrawsAtVariants(Frame const& frame, std::string const& context, std::vector<Rename>& renames) {
         std::string content = frame.result.content;
-        std::map<std::string, std::string> nameOf;  // use key -> new name in this stream
+        std::set<std::string> added;
         auto const& draws = frame.result.draws;
         for (auto draw = draws.rbegin(); draw != draws.rend(); ++draw) {  // from the end: offsets stay valid
             auto use = uses_.find(useKey(draw->form, context));
-            if (use == uses_.end() || inPlace(use->second)) {
+            if (use == uses_.end()) {
+                throw std::logic_error("filterContent: a stream was finished before a form it draws");
+            }
+            if (inPlace(use->second)) {
                 continue;
             }
-            std::string& name = nameOf[use->first];
-            if (name.empty()) {
-                name = freshName(draw->name, frame.xobjects);
+            std::string const name = nameFor(draw->name, use->second, frame.xobjects);
+            if (added.insert(name).second) {
                 renames.push_back({name, use->second});
             }
             content.replace(draw->offset, draw->length, QPDFObjectHandle::newName(name).unparse());
@@ -1677,11 +1692,15 @@ private:
         return content;
     }
 
-    std::string freshName(std::string const& base, QPDFObjectHandle const& xobjects) {
-        std::string name;
-        do {
-            name = base + "_tf" + std::to_string(++names_);
-        } while (xobjects.isDictionary() && xobjects.hasKey(name));
+    // The name a stream draws a variant by: the same for the same variant, so
+    // that streams differing only in where they are used stay one variant,
+    // and none the source /XObject dictionary already has.
+    std::string nameFor(std::string const& base, Use const& use, QPDFObjectHandle const& xobjects) {
+        auto id = variantIds_.emplace(std::make_pair(use.form, use.variant), variantIds_.size() + 1).first->second;
+        std::string name = base + "_tf" + std::to_string(id);
+        while (xobjects.isDictionary() && xobjects.hasKey(name)) {
+            name += "_";
+        }
         return name;
     }
 
@@ -1731,10 +1750,9 @@ private:
     std::vector<QPDFObjectHandle> pageXObjects_;
     std::map<QPDFObjGen, FilteredForm> forms_;
     std::map<std::string, Use> uses_;
-    std::set<std::string> started_;
     std::set<QPDFObjGen> shared_;
     std::set<QPDFObjGen> pageDependent_;
-    size_t names_ = 0;
+    std::map<std::pair<QPDFObjGen, size_t>, size_t> variantIds_;
     ContentFilterCounts counts_;
 };
 
@@ -2238,7 +2256,10 @@ public:
                 return makeError("Unknown content filter preset: " + presetName, "invalid_argument");
             }
             ContentFilterRun run(*qpdf_, *preset);
-            // Warnings about objects that are not content (findSharedForms reads them all) are not this call's.
+            // findSharedForms reads every object of the file, content streams
+            // included, but not their data: what qpdf warns about there concerns
+            // the file, not its content, and is not this call's. The window
+            // below covers parsing the content.
             run.findSharedForms();
             size_t const warningsBefore = qpdf_->numWarnings();
             try {
@@ -2279,9 +2300,15 @@ public:
      */
     val removeDocumentParts(val parts) {
         return withDocument([&]() {
+            if (!val::global("Array").call<bool>("isArray", parts)) {
+                return makeError("document parts must be an array", "invalid_argument");
+            }
             std::vector<std::string> names;
             unsigned int const length = parts["length"].as<unsigned int>();
             for (unsigned int i = 0; i < length; ++i) {
+                if (!parts[i].isString()) {
+                    return makeError("document parts must be strings", "invalid_argument");
+                }
                 std::string name = parts[i].as<std::string>();
                 if (std::find(DOCUMENT_PARTS.begin(), DOCUMENT_PARTS.end(), name) == DOCUMENT_PARTS.end()) {
                     return makeError("Unknown document part: " + name, "invalid_argument");

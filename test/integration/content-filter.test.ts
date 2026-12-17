@@ -347,10 +347,68 @@ describe('filterContent on forms whose content depends on where they are used (r
         expect(after[2].appearances).toEqual(before[2].appearances);
     });
 
+    it('a form that draws itself, directly or through another, fails the call and changes nothing', () => {
+        const doc = unwrap(api.loadPdf(loadFixture('paint-unreadable-forms.pdf')));
+        const before = unwrap(doc.writePdf(plain));
+        const result = doc.filterContent({ preset: 'text' });
+        expect(result).toMatchObject({ ok: false, code: 'INVALID_INPUT' });
+        expect(result.ok ? '' : result.error).toMatch(/^Content cannot be read: form XObject \d+ 0 draws itself$/);
+        expect(unwrap(doc.writePdf(plain))).toEqual(before);
+        doc.close();
+    });
+
     it('copies only the forms that need one, and the result is a fixed point', () => {
         const { report, written } = filter();
         // G as on page A (in place), G as on page B (copy), T (in place), S and U (copies: also the appearance)
         expect(report).toMatchObject({ pageStreams: 3, formStreams: 5 });
+        const again = unwrap(api.loadPdf(written));
+        expect(unwrap(again.filterContent({ preset: 'text' }))).toMatchObject({ operatorsRemoved: 0 });
+        again.close();
+    });
+});
+
+describe('filterContent on a form reached on two paths, in either order (real WASM, Node)', () => {
+    let api: QpdfImageStreams;
+
+    beforeAll(async () => {
+        api = await createQpdfImageStreams();
+    });
+
+    const plain = { preserveEncryption: false, compressStreams: false, objectStreams: 'disable' } as const;
+
+    function filter() {
+        const doc = unwrap(api.loadPdf(loadFixture('content-filter-form-paths.pdf')));
+        const before = whatIsDrawn(unwrap(doc.writePdf(plain)));
+        const report = unwrap(doc.filterContent({ preset: 'text' }));
+        const written = unwrap(doc.writePdf(plain));
+        doc.close();
+        return { before, after: whatIsDrawn(written), report, written };
+    }
+
+    it('the fixture draws what generate-fixtures.mjs describes', () => {
+        const { before } = filter();
+        expect(before.map((p) => p.page.texts)).toEqual([
+            ['Page A', 'In G'],
+            ['Page B', 'In G', 'Not on A', 'In F', 'In G', 'Not on A'],
+            ['Page C', 'In F', 'In G', 'Not on A', 'In G', 'Not on A'],
+            ['Page D', 'Shared', 'In F2', 'Shared'],
+            ['Page E', 'In F2', 'Shared', 'Shared'],
+        ]);
+        expect(before.map((p) => p.page.paints)).toEqual([1, 5, 5, 3, 3]);
+        expect(before[3].appearances.map((a) => [a.texts, a.paints])).toEqual([[['Shared'], 1]]);
+    });
+
+    it('every path draws the filtered form of its page, whichever path comes first', () => {
+        const { before, after } = filter();
+        expect(after.map((p) => p.page.texts)).toEqual(before.map((p) => p.page.texts));
+        expect(after.map((p) => p.page.paints)).toEqual([0, 0, 0, 0, 0]);
+        expect(after[3].appearances).toEqual(before[3].appearances);
+    });
+
+    it('both orders share the same copies, and the result is a fixed point', () => {
+        const { report, written } = filter();
+        // G as on page A (in place) and as on pages B and C (copy), T, F, F2 (in place), S (copy: also the appearance)
+        expect(report).toMatchObject({ pageStreams: 5, formStreams: 6 });
         const again = unwrap(api.loadPdf(written));
         expect(unwrap(again.filterContent({ preset: 'text' }))).toMatchObject({ operatorsRemoved: 0 });
         again.close();

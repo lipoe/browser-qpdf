@@ -932,6 +932,45 @@ function generateContentFilterSharedForms() {
   ]);
 }
 
+/**
+ * Pages that reach the same form on two paths, directly and through another
+ * form, in both orders. G (13) has no /Resources: on page A its /X is an
+ * image, on pages B and C the form T (15) with "Not on A". F (16) draws G
+ * through its own resources; page B draws G then F, page C F then G.
+ * S (17) is also the appearance of an annotation on page D; F2 (18) draws S;
+ * page D draws S then F2, page E F2 then S.
+ */
+function generateContentFilterFormPaths() {
+  const font = `/Font << /F1 ${ref(20)} >>`;
+  const text = (s, size = 6) => `BT /F1 ${size} Tf (${s}) Tj ET`;
+  const form = (xobjects, content) =>
+    formXObject(`/BBox [0 0 100 100] /Resources << ${font}${xobjects ? ` /XObject << ${xobjects} >>` : ''} >>`, content);
+  const gfx = `${font} /XObject << /G ${ref(13)} /X ${ref(15)} /F ${ref(16)} >>`;
+  const sfx = `${font} /XObject << /S ${ref(17)} /F2 ${ref(18)} >>`;
+  return buildPdf([
+    catalog(),
+    pages([3, 4, 5, 6, 7]),
+    page({ contents: 8, resources: `${font} /XObject << /G ${ref(13)} /X ${ref(14)} >>` }),
+    page({ contents: 9, resources: gfx }),
+    page({ contents: 10, resources: gfx }),
+    page({ contents: 11, resources: sfx }).replace(/ >>$/, ` /Annots [${ref(19)}] >>`),
+    page({ contents: 12, resources: sfx }),
+    contentStream(`${text('Page A', 12)} /G Do`),
+    contentStream(`${text('Page B', 12)} /G Do /F Do`),
+    contentStream(`${text('Page C', 12)} /F Do /G Do`),
+    contentStream(`${text('Page D', 12)} /S Do /F2 Do`),
+    contentStream(`${text('Page E', 12)} /F2 Do /S Do`),
+    formXObject('/BBox [0 0 100 100]', `${text('In G')} 0 0 5 5 re f /X Do`),
+    imageXObject(RGB_IMAGE, RGB_2X2),
+    form('', `${text('Not on A')} 0 0 5 5 re f`),
+    form(`/G ${ref(13)}`, `${text('In F')} 0 0 5 5 re f /G Do`),
+    form('', `${text('Shared')} 0 0 20 20 re f`),
+    form(`/S ${ref(17)}`, `${text('In F2')} 0 0 5 5 re f /S Do`),
+    `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /P ${ref(6)} /AP << /N ${ref(17)} >> >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -986,6 +1025,7 @@ const fixtures = [
   { name: 'paint-unreadable-content.pdf', generate: generatePaintUnreadableContent },
   { name: 'content-filter.pdf', generate: generateContentFilter },
   { name: 'content-filter-shared-forms.pdf', generate: generateContentFilterSharedForms },
+  { name: 'content-filter-form-paths.pdf', generate: generateContentFilterFormPaths },
 ];
 
 for (const fixture of fixtures) {
