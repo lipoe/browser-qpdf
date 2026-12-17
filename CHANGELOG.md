@@ -53,23 +53,28 @@ Each only delegates to its replacement; none has a wrapper method of its own.
   keys and values (`invalid_argument`), also when the TypeScript layer is
   bypassed.
 - `test/unit/wrapper-boundary.test.ts` enforces it: parameter types of the
-  public API, of `RawWrapper` and of the bound C++ methods; the same keys and
-  allowed values in TypeScript (`src/options.ts`) and C++; pass-through of
-  exactly the set keys (property test); the deprecated methods frozen
-  (list, signatures, delegation, same results). The real binary is checked in
+  public API, of `RawWrapper` and of the bound C++ methods (the list of part
+  names of `removeDocumentParts` is the one named exception); the same keys
+  and allowed values in TypeScript (`src/options.ts`) and C++; pass-through of
+  exactly the set keys (property test); the deprecated methods frozen (list,
+  signatures, bodies, delegation, same results); names as in qpdf (the option
+  keys are a frozen list, and each `writePdf` key goes to the `QPDFWriter`
+  setter it names). The real binary is checked in
   `test/integration/wrapper-boundary.test.ts`.
 
 ### Contract of `filterContent`
 - All streams or none: `INVALID_INPUT` and the document unchanged when the
-  content cannot be read reliably (a bad token, anything qpdf warns about), as
-  `getImagePaints` does, or when the preset is unknown.
+  content cannot be read reliably (a bad token, anything qpdf warns about
+  while parsing it, a form that draws itself), as `getImagePaints` does, or
+  when the preset is unknown.
 - Kept tokens are written as in the source, one operator per line.
 - Fonts, Type 3 glyph procedures, tiling patterns and annotation appearances
   are not touched, also where they use a form that a page draws: the page
   then draws a filtered copy.
 - A form is filtered once for all pages that draw it; a form without
-  `/Resources` (its names resolve in the page's) gets a copy per page where
-  the result differs.
+  `/Resources` (its names resolve in the page's), or one that draws such a
+  form, gets a copy per page where the result differs. Every stream is
+  filtered after the forms it draws, whichever path reaches them first.
 
 ### Measured
 - On three synthetic sewing pattern PDFs (instructions with photos 53 MB, A0

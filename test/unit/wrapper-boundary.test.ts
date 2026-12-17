@@ -10,9 +10,11 @@
  * 3. An option the caller leaves out reaches the wrapper as a left-out key:
  *    no default and no placeholder value is filled in on the way, so qpdf's
  *    own default applies.
- * 4. Deprecated methods are frozen: exactly the listed ones, signatures
- *    unchanged, no raw wrapper method of their own, each one delegating to
- *    its replacement with the same result.
+ * 4. Deprecated methods are frozen: exactly the listed ones, signatures and
+ *    bodies unchanged, no raw wrapper method of their own, each one
+ *    delegating to its replacement with the same result.
+ * 5. Options are named as in qpdf: the option keys are a frozen list, and
+ *    each writePdf key is set through the QPDFWriter setter it names.
  *
  * The C++ side is read as text (it is not compiled for tests); the
  * TypeScript sides are read with the TypeScript compiler API. The real
@@ -140,16 +142,25 @@ const sorted = (values: readonly string[]) => [...values].sort();
 
 /**
  * Parameter types allowed in RawWrapper: object references and indices
- * (number), data (Uint8Array), the options object (WireOptions) and a list of
- * names (string[]). A boolean or a single string is a flag: not allowed.
+ * (number), data (Uint8Array) and the options object (WireOptions). A boolean
+ * or a single string is a flag: not allowed.
  */
-const RAW_PARAM_TYPES = ['number', 'Uint8Array', 'WireOptions', 'string[]'];
-
-/** C++ val parameters that carry data, not settings. Every other val parameter is an options object. */
-const CPP_DATA_PARAMS = ['uint8Array', 'parts'];
+const RAW_PARAM_TYPES = ['number', 'Uint8Array', 'WireOptions'];
 
 /** Parameter types allowed in the public API besides an options type. */
-const PUBLIC_PARAM_TYPES = ['number', 'Uint8Array', 'DocumentPart[]'];
+const PUBLIC_PARAM_TYPES = ['number', 'Uint8Array'];
+
+/**
+ * The one method that takes a list of names instead of options: the parameter
+ * and its raw and public types. Each further exception is a decision.
+ */
+const NAME_LIST_PARAMS: Record<string, { param: string; raw: string; public: string }> = {
+    removeDocumentParts: { param: 'parts', raw: 'string[]', public: 'DocumentPart[]' },
+};
+
+/** Whether a parameter is the list of names `method` is allowed to take. */
+const isNameList = (method: string, param: Param, side: 'raw' | 'public') =>
+    NAME_LIST_PARAMS[method]?.param === param.name && NAME_LIST_PARAMS[method][side] === param.type;
 
 /**
  * The deprecated methods and their signatures, frozen. Changing this list is a
@@ -161,6 +172,46 @@ const FROZEN_DEPRECATED: Record<string, string> = {
     getRawImageStreamData: 'getRawImageStreamData(objId: number, generation: number): Result<Uint8Array>;',
 };
 
+/**
+ * Their bodies in src/index.ts, frozen: one return of the replacement's
+ * result. loadPdfWithPassword keeps its own password check for the error
+ * message it has given since 0.1.0.
+ */
+const FROZEN_DEPRECATED_BODIES: Record<string, string> = {
+    loadPdfWithPassword: '{ return guarded(() => validatePassword(password) ?? api.loadPdf(data, { password })); }',
+    getImageStreamData: "{ return pdfDocument.getStreamData(objId, generation, { decodeLevel: 'all' }); }",
+    getRawImageStreamData: '{ return pdfDocument.getRawStreamData(objId, generation); }',
+};
+
+/**
+ * Every option key, frozen: a new key, or a renamed one, is a decision about
+ * the public API, named as qpdf names the setting (rule 5).
+ */
+const FROZEN_OPTION_KEYS: Record<string, readonly string[]> = {
+    loadPdf: ['password'],
+    getImages: ['recursive'],
+    getStreamData: ['decodeLevel'],
+    replaceImageStream: ['width', 'height', 'bitsPerComponent', 'colorSpace', 'filter'],
+    writePdf: ['preserveEncryption', 'compressStreams', 'objectStreams'],
+    filterContent: ['preset'],
+};
+
+/**
+ * The QPDFWriter setter behind each writePdf key, and the qpdf name the key
+ * follows: the setter's, or the qpdf command-line option's where they differ.
+ */
+const WRITER_SETTINGS: Record<string, { setter: string; qpdfName: string }> = {
+    preserveEncryption: { setter: 'setPreserveEncryption', qpdfName: 'setPreserveEncryption' },
+    compressStreams: { setter: 'setCompressStreams', qpdfName: 'setCompressStreams' },
+    objectStreams: { setter: 'setObjectStreamMode', qpdfName: '--object-streams' },
+};
+
+/** The option key a qpdf name gives: setFooBar and --foo-bar both give fooBar. */
+const keyOf = (qpdfName: string) =>
+    qpdfName.startsWith('--')
+        ? qpdfName.slice(2).replace(/-(\w)/g, (_, c: string) => c.toUpperCase())
+        : qpdfName.replace(/^set(\w)/, (_, c: string) => c.toLowerCase());
+
 const RAW_METHODS = interfaceMethods('raw.ts', 'RawWrapper').filter((m) => m.name !== 'delete'); // delete: Embind
 const PUBLIC_METHODS = [
     ...interfaceMethods('types.ts', 'PdfDocument'),
@@ -168,6 +219,12 @@ const PUBLIC_METHODS = [
 ];
 const OPTION_TYPES = optionTypeByRawMethod();
 const BINDINGS = cppBindings();
+
+/** The C++ val parameters of a bound method that RawWrapper declares as the options object. */
+function settingsParams(js: string) {
+    const raw = RAW_METHODS.find((m) => m.name === js)!;
+    return cppMethod(BINDINGS.get(js)!).params.filter((_, i) => raw.params[i]?.type === 'WireOptions');
+}
 
 // ---------------------------------------------------------------------------
 // 1. No positional flags
@@ -189,7 +246,8 @@ describe('Rule 1: settings cross as one options object, never as positional flag
         'RawWrapper.%s takes only references, data, names and one options object',
         (_name, method) => {
             for (const param of method.params) {
-                expect(RAW_PARAM_TYPES, `${method.name}(${param.name}: ${param.type})`).toContain(param.type);
+                const allowed = RAW_PARAM_TYPES.includes(param.type) || isNameList(method.name, param, 'raw');
+                expect(allowed, `${method.name}(${param.name}: ${param.type})`).toBe(true);
             }
             const options = method.params.filter((p) => p.type === 'WireOptions');
             expect(options.length, `${method.name}: at most one options object`).toBeLessThanOrEqual(1);
@@ -208,7 +266,7 @@ describe('Rule 1: settings cross as one options object, never as positional flag
             expect(method.params.map((p) => p.type), js).toEqual(
                 raw.params.map((p) => (p.type === 'number' ? 'int' : 'val'))
             );
-            for (const param of method.params.filter((p) => p.type === 'val' && !CPP_DATA_PARAMS.includes(p.name))) {
+            for (const param of settingsParams(js)) {
                 expect(keyListChecked(method.body, param.name), `${js}: checkOptionKeys(${param.name}, ...)`).toBeDefined();
             }
         }
@@ -221,7 +279,10 @@ describe('Rule 1: settings cross as one options object, never as positional flag
             // Partial<T> of an option type is that option type (replaceImageStream since 0.1.0)
             const params = method.params.map((p) => ({ ...p, type: p.type.replace(/^Partial<(\w+)>$/, '$1') }));
             for (const param of params) {
-                const allowed = PUBLIC_PARAM_TYPES.includes(param.type) || optionTypes.includes(param.type);
+                const allowed =
+                    PUBLIC_PARAM_TYPES.includes(param.type) ||
+                    optionTypes.includes(param.type) ||
+                    isNameList(method.name, param, 'public');
                 expect(allowed, `${method.name}(${param.name}: ${param.type})`).toBe(true);
             }
             const options = params.filter((p) => optionTypes.includes(p.type));
@@ -243,7 +304,7 @@ describe('Rule 1: settings cross as one options object, never as positional flag
 describe('Rule 2: TypeScript and C++ know the same keys and values', () => {
     it.each(Object.entries(OPTION_KEYS))('%s: C++ checks and reads exactly the keys of OPTION_KEYS', (raw, keys) => {
         const method = cppMethod(BINDINGS.get(raw)!);
-        const settings = method.params.filter((p) => p.type === 'val' && !CPP_DATA_PARAMS.includes(p.name));
+        const settings = settingsParams(raw);
         expect(settings).toHaveLength(1);
         const listName = keyListChecked(method.body, settings[0].name)!;
         expect(sorted(cppStringList(listName)), listName).toEqual(sorted(keys));
@@ -254,8 +315,7 @@ describe('Rule 2: TypeScript and C++ know the same keys and values', () => {
         const declared = [...CPP.matchAll(/static std::vector<std::string> const (\w+_KEYS) =/g)].map((m) => m[1]);
         const used = Object.keys(OPTION_KEYS).map((raw) => {
             const method = cppMethod(BINDINGS.get(raw)!);
-            const settings = method.params.find((p) => p.type === 'val' && !CPP_DATA_PARAMS.includes(p.name))!;
-            return keyListChecked(method.body, settings.name)!;
+            return keyListChecked(method.body, settingsParams(raw)[0].name)!;
         });
         expect(sorted(declared)).toEqual(sorted(used));
     });
@@ -404,17 +464,20 @@ describe('Rule 4: deprecated methods are frozen and only delegate', () => {
         }
     });
 
-    it('each deprecated method calls its replacement and never the wrapper (src/index.ts)', () => {
+    it('each deprecated method calls its replacement and never the wrapper, in its frozen body (src/index.ts)', () => {
         const source = ts.createSourceFile('index.ts', read('index.ts'), ts.ScriptTarget.Latest, true);
         const bodies = new Map<string, string>();
         const visit = (node: ts.Node) => {
-            if (ts.isMethodDeclaration(node) && node.body) bodies.set(node.name.getText(source), node.body.getText(source));
+            if (ts.isMethodDeclaration(node) && node.body) {
+                bodies.set(node.name.getText(source), node.body.getText(source).replace(/\s+/g, ' '));
+            }
             node.forEachChild(visit);
         };
         visit(source);
+        expect(sorted(Object.keys(FROZEN_DEPRECATED_BODIES))).toEqual(sorted(Object.keys(FROZEN_DEPRECATED)));
         for (const [name, replacement] of Object.entries(DEPRECATED_OPERATIONS)) {
             const body = bodies.get(name);
-            expect(body, name).toBeDefined();
+            expect(body, name).toBe(FROZEN_DEPRECATED_BODIES[name]);
             expect(body, name).toMatch(new RegExp(`\\b(api|pdfDocument)\\.${replacement}\\(`));
             expect(body, name).not.toMatch(/\bwrapper\./);
         }
@@ -500,5 +563,32 @@ describe('Rule 4: deprecated methods are frozen and only delegate', () => {
             }),
             { numRuns: 300 }
         );
+    });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Named as in qpdf
+// ---------------------------------------------------------------------------
+
+describe('Rule 5: options are named as in qpdf', () => {
+    it('the option keys are exactly the frozen list', () => {
+        expect(OPTION_KEYS).toStrictEqual(FROZEN_OPTION_KEYS);
+    });
+
+    it('each writePdf key is the name of its QPDFWriter setter or qpdf option', () => {
+        expect(sorted(Object.keys(WRITER_SETTINGS))).toEqual(sorted(OPTION_KEYS.writePdf));
+        for (const [key, { qpdfName }] of Object.entries(WRITER_SETTINGS)) expect(keyOf(qpdfName), key).toBe(key);
+    });
+
+    it('writePdf hands each key to the QPDFWriter setter it names, and sets nothing else', () => {
+        const body = cppMethod(BINDINGS.get('writePdf')!).body;
+        const setters = [...body.matchAll(/\bwriter\.(set\w+)\(([^;]*)\);/g)]
+            .map((m) => ({ setter: m[1], argument: m[2] }))
+            .filter((call) => call.setter !== 'setOutputMemory'); // where the output goes, not a setting
+        expect(sorted(setters.map((c) => c.setter))).toEqual(sorted(Object.values(WRITER_SETTINGS).map((w) => w.setter)));
+        for (const [key, { setter }] of Object.entries(WRITER_SETTINGS)) {
+            const call = setters.find((c) => c.setter === setter)!;
+            expect(call.argument, `${setter} gets ${key}`).toMatch(new RegExp(`\\b${key}\\b`));
+        }
     });
 });

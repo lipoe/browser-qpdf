@@ -497,6 +497,22 @@ describe('removeDocumentParts (real WASM, Node)', () => {
             keepsMetadata: true,
         });
     });
+
+    it.each([
+        ['undefined', undefined, 'document parts must be an array'],
+        ['null', null, 'document parts must be an array'],
+        ['an array-like object', { length: 1, 0: 'metadata' }, 'document parts must be an array'],
+        ['a number in the array', [1], 'document parts must be strings'],
+        ['null in the array', ['metadata', null], 'document parts must be strings'],
+    ])('the wrapper itself rejects %s as invalid_argument and removes nothing', async (_, parts, error) => {
+        const raw = await withRawWrapper((wrapper) => {
+            wrapper.loadPdf(loadFixture('content-filter.pdf'));
+            const result = wrapper.removeDocumentParts(parts as never);
+            const written = Buffer.from(wrapper.writePdf({ preserveEncryption: false }) as Uint8Array).toString('latin1');
+            return { result, keepsMetadata: written.includes('/Metadata') };
+        });
+        expect(raw).toEqual({ result: { success: false, kind: 'invalid_argument', error }, keepsMetadata: true });
+    });
 });
 
 describe('writePdf writer options (real WASM, Node)', () => {

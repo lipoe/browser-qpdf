@@ -452,9 +452,9 @@ cannot be fully decoded at that level. For images, prefer `readImage`.
 Options:
 - `decodeLevel` (qpdf `--decode-level`; qpdf's default: `'generalized'`) —
   `'none'` removes no filter (so only unfiltered streams succeed),
-  `'generalized'` general-purpose filters (Flate, LZW, ASCII85, ASCIIHex,
-  RunLength), `'specialized'` also lossless image filters, `'all'` also lossy
-  ones (DCT via libjpeg).
+  `'generalized'` general-purpose filters (Flate, LZW, ASCII85, ASCIIHex),
+  `'specialized'` also lossless specialized ones (RunLength), `'all'` also
+  lossy ones (DCT via libjpeg).
 
 ### `PdfDocument.getRawStreamData(objId, generation): Result<Uint8Array>`
 
@@ -543,9 +543,9 @@ Since 0.5.0. Filter the content streams of every page, and of the form
 XObjects they draw, with a preset. The document is changed in place;
 `writePdf()` writes the result. Each form XObject is filtered once however
 often it is drawn, with two exceptions, where the page draws a filtered copy
-under a new name: a form without `/Resources` whose filtered content differs
-between the pages that draw it (its names resolve in each page's resources),
-and a form that is also used outside page content (e.g. as an annotation
+under a new name: a form whose filtered content differs between the pages
+that draw it (it has no `/Resources`, so its names resolve in each page's
+resources, or it draws such a form), and a form that is also used outside page content (e.g. as an annotation
 appearance), which keeps its content there.
 
 Presets (`options.preset`):
@@ -566,8 +566,8 @@ Contract:
   annotation appearances, everything outside content streams. Resources the
   filtered content no longer uses stay until `removeUnreferencedResources()`.
 - All streams or none: `INVALID_INPUT`, document unchanged, when the content
-  cannot be read reliably (a bad token, anything qpdf warns about) or the
-  preset is unknown.
+  cannot be read reliably (a bad token, anything qpdf warns about while
+  parsing it, a form that draws itself) or the preset is unknown.
 
 ### `PdfDocument.removeUnreferencedResources(): Result<void>`
 
@@ -620,8 +620,10 @@ Settings reach the C++ wrapper as one options object per call, named as in
 qpdf, with exactly the keys the caller set: nothing is filled in on the way,
 so qpdf's own default applies to every option left out. The wrapper rejects
 keys and values it does not know. `test/unit/wrapper-boundary.test.ts`
-enforces this, keeps TypeScript and C++ on the same keys and values, and
-freezes the deprecated methods (`loadPdfWithPassword`, `getImageStreamData`,
+enforces this, keeps TypeScript and C++ on the same keys and values, freezes
+the list of option keys (a new one is named after its qpdf setting; each
+`writePdf` key goes to the `QPDFWriter` setter it names), and freezes the
+deprecated methods (`loadPdfWithPassword`, `getImageStreamData`,
 `getRawImageStreamData`): each only delegates to its replacement.
 
 ### `PdfDocument.close(): void`

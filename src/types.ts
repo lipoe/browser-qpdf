@@ -278,7 +278,7 @@ export interface WriteOptions {
  * Decode levels of qpdf (qpdf_stream_decode_level_e, command line
  * `--decode-level`): the filters qpdf may remove. `none` removes none,
  * `generalized` general-purpose filters (Flate, LZW, ASCII85,
- * ASCIIHex, RunLength), `specialized` also lossless image filters,
+ * ASCIIHex), `specialized` also lossless specialized ones (RunLength),
  * `all` also lossy ones (DCT).
  */
 export type DecodeLevel = 'none' | 'generalized' | 'specialized' | 'all';
@@ -439,8 +439,9 @@ export interface PdfDocument {
      * they draw, with a preset (see `ContentFilterPreset`). Each form
      * XObject is filtered once however often it is drawn, with two
      * exceptions, where the page draws a filtered copy under a new name: a
-     * form without /Resources whose filtered content differs between the
-     * pages that draw it, and a form that is also used outside page content
+     * form whose filtered content differs between the pages that draw it
+     * (it has no /Resources and resolves names in the page's, or it draws
+     * such a form), and a form that is also used outside page content
      * (e.g. as an annotation appearance), which keeps its content there. The
      * document is changed in place; writePdf() writes the result.
      *
@@ -451,7 +452,8 @@ export interface PdfDocument {
      *
      * All streams or none: fails with `INVALID_INPUT` and leaves the
      * document unchanged when the content cannot be read reliably (a bad
-     * token, anything qpdf warns about) and when the preset is unknown.
+     * token, anything qpdf warns about while parsing it, a form that draws
+     * itself) and when the preset is unknown.
      */
     filterContent(options: ContentFilterOptions): Result<ContentFilterReport>;
     /**
