@@ -668,7 +668,7 @@ aborts the publish. It does not rebuild the WASM module itself.
 ```bash
 npm run build:wasm        # only if src/wrapper.cpp or build-wasm.sh changed
 npm run test:browser      # browser tests are not part of prepublishOnly
-npm publish --dry-run     # optional: shows the 11 packed files
+npm publish --dry-run     # optional: shows the packed files (test/integration/package.test.ts lists them)
 npm publish
 git tag v<version> && git push origin v<version>
 ```
