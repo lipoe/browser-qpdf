@@ -244,22 +244,64 @@ export interface ImageMetadata {
 }
 
 /**
- * Options for PdfDocument.writePdf().
+ * Object stream modes of qpdf (QPDFWriter::setObjectStreamMode, command line
+ * `--object-streams`): `preserve` keeps the object streams of the source,
+ * `disable` writes none, `generate` packs objects into object streams (PDF
+ * version at least 1.5).
+ */
+export type ObjectStreamMode = 'preserve' | 'disable' | 'generate';
+
+/**
+ * Options for PdfDocument.writePdf(). Each option is a QPDFWriter setting of
+ * the same name; an option that is omitted leaves QPDFWriter's default.
  */
 export interface WriteOptions {
     /**
-     * Keep the encryption of the source PDF in the output (default: true).
-     * Set to false to write an unencrypted PDF; this requires the document
-     * to have been opened (with the user or owner password if needed).
+     * QPDFWriter::setPreserveEncryption (qpdf default: true): keep the
+     * encryption of the source PDF. false writes an unencrypted PDF; this
+     * requires the document to have been opened (with the user or owner
+     * password if needed).
      */
     preserveEncryption?: boolean;
     /**
-     * Write as small as qpdf can without changing content (default: false):
-     * every stream compressed, objects packed into object streams (raises
-     * the PDF version to at least 1.5). Without it writePdf() behaves as in
-     * 0.4.0.
+     * QPDFWriter::setCompressStreams (qpdf default: true; command line
+     * `--compress-streams`): compress streams that have no filter with
+     * FlateDecode. false leaves them uncompressed, e.g. to read content
+     * streams in the written file.
      */
-    compact?: boolean;
+    compressStreams?: boolean;
+    /** QPDFWriter::setObjectStreamMode (qpdf default: `preserve`), see `ObjectStreamMode`. */
+    objectStreams?: ObjectStreamMode;
+}
+
+/**
+ * Decode levels of qpdf (qpdf_stream_decode_level_e, command line
+ * `--decode-level`): the filters qpdf may remove. `none` removes none,
+ * `generalized` general-purpose filters (Flate, LZW, ASCII85,
+ * ASCIIHex, RunLength), `specialized` also lossless image filters,
+ * `all` also lossy ones (DCT).
+ */
+export type DecodeLevel = 'none' | 'generalized' | 'specialized' | 'all';
+
+/** Options for PdfDocument.getStreamData(). */
+export interface StreamDataOptions {
+    /** The decode level (qpdf default: `generalized`), see `DecodeLevel`. */
+    decodeLevel?: DecodeLevel;
+}
+
+/** Options for QpdfImageStreams.loadPdf(). */
+export interface LoadOptions {
+    /**
+     * The user or owner password qpdf opens the file with. Omit it for PDFs
+     * without an open password (owner password only included).
+     */
+    password?: string;
+}
+
+/** Options for PdfDocument.getImages(). */
+export interface ImagesOptions {
+    /** Also enumerate images inside Form XObjects (default: false). */
+    recursive?: boolean;
 }
 
 /**
@@ -323,15 +365,30 @@ export interface PdfDocument {
      * Known limitation: errors while traversing the pages are not reported;
      * the result is then `ok` with the images found up to that point.
      */
-    getImages(options?: { recursive?: boolean }): Result<ImageInfo[]>;
+    getImages(options?: ImagesOptions): Result<ImageInfo[]>;
     /**
-     * Read decoded stream data: every filter the qpdf build can decode is
-     * applied; the call fails when the chain contains one it cannot. Frozen
-     * 0.1.0 route ("samples or error"); prefer readImage(), which reports the
-     * stored encoding instead of depending on qpdf's decoders.
+     * Data of any stream object at a qpdf decode level
+     * (QPDFObjectHandle::getStreamData). As in qpdf, it fails when the data
+     * cannot be fully decoded at that level: a filter above the level (at
+     * `none`: any filter) or one the qpdf build lacks. For the stored bytes
+     * use getRawStreamData(); for images, readImage() reports the stored
+     * encoding.
+     */
+    getStreamData(objId: number, generation: number, options?: StreamDataOptions): Result<Uint8Array>;
+    /**
+     * The stream's data as stored: decrypted, no filter removed
+     * (QPDFObjectHandle::getRawStreamData).
+     */
+    getRawStreamData(objId: number, generation: number): Result<Uint8Array>;
+    /**
+     * @deprecated Since 0.5.0; frozen as in 0.1.0. Same as
+     * `getStreamData(objId, generation, { decodeLevel: 'all' })`.
      */
     getImageStreamData(objId: number, generation: number): Result<Uint8Array>;
-    /** Read raw (compressed/encoded) stream data for an image. */
+    /**
+     * @deprecated Since 0.5.0; frozen as in 0.1.0. Same as
+     * `getRawStreamData(objId, generation)`.
+     */
     getRawImageStreamData(objId: number, generation: number): Result<Uint8Array>;
     /**
      * Read an image in its stored encoding: container compression (Flate,
@@ -428,14 +485,15 @@ export interface PdfDocument {
  */
 export interface QpdfImageStreams {
     /**
-     * Load a PDF from binary data without a password. PDFs that are encrypted
-     * without an open password (owner password only) load as well.
-     * Fails with `PASSWORD_REQUIRED` if a password is needed.
+     * Load a PDF from binary data. PDFs that are encrypted without an open
+     * password (owner password only) load without `password`. Fails with
+     * `PASSWORD_REQUIRED` when a password is needed and none is given, with
+     * `INVALID_PASSWORD` when the given password does not open the PDF.
      */
-    loadPdf(data: Uint8Array): Result<PdfDocument>;
+    loadPdf(data: Uint8Array, options?: LoadOptions): Result<PdfDocument>;
     /**
-     * Load a password-protected PDF with its user or owner password.
-     * Fails with `INVALID_PASSWORD` if the password does not open the PDF.
+     * @deprecated Since 0.5.0; frozen as in 0.1.0. Same as
+     * `loadPdf(data, { password })`.
      */
     loadPdfWithPassword(data: Uint8Array, password: string): Result<PdfDocument>;
 }

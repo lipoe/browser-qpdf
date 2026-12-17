@@ -20,6 +20,7 @@
     "dist/errors.d.ts",
     "dist/index.js",
     "dist/index.d.ts",
+    "dist/options.js",
     "dist/types.d.ts",
     "dist/codecs/",
     "dist/qpdf-image-stream.js",

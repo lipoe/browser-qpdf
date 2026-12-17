@@ -132,16 +132,139 @@ static val makeNoPdfError() {
     return makeError("No PDF loaded", "unknown");
 }
 
+// --- Options at the boundary ---
+//
+// Settings cross from JavaScript into the wrapper as one object per call,
+// never as positional flags or placeholder values. Each operation names the
+// keys it knows in a *_KEYS list (test/unit/wrapper-boundary.test.ts compares
+// these lists with the TypeScript option types). A key that is absent means:
+// qpdf's default, the setter is not called. An unknown key or a value of the
+// wrong type is invalid_argument.
+
+// Thrown for an argument the wrapper rejects; reported as invalid_argument.
+struct InvalidArgument : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Rejects keys of `options` that are not in `known`. `options` may be
+// undefined (no settings).
+static void checkOptionKeys(val const& options, std::vector<std::string> const& known, char const* what) {
+    if (options.isUndefined()) {
+        return;
+    }
+    if (options.typeOf().as<std::string>() != "object" || options.isNull() || options.isArray()) {
+        throw InvalidArgument(std::string(what) + " must be an object");
+    }
+    val keys = val::global("Object").call<val>("keys", options);
+    unsigned int const length = keys["length"].as<unsigned int>();
+    for (unsigned int i = 0; i < length; ++i) {
+        std::string key = keys[i].as<std::string>();
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            throw InvalidArgument(std::string(what) + ": unknown key " + key);
+        }
+    }
+}
+
+// The value of a key that is present (and not undefined).
+static std::optional<val> optionValue(val const& options, char const* key) {
+    if (options.isUndefined() || !options.hasOwnProperty(key) || options[key].isUndefined()) {
+        return std::nullopt;
+    }
+    return options[key];
+}
+
+static std::optional<bool> boolOption(val const& options, char const* key) {
+    auto value = optionValue(options, key);
+    if (!value) {
+        return std::nullopt;
+    }
+    if (value->typeOf().as<std::string>() != "boolean") {
+        throw InvalidArgument(std::string(key) + " must be a boolean");
+    }
+    return value->as<bool>();
+}
+
+static std::optional<std::string> stringOption(val const& options, char const* key) {
+    auto value = optionValue(options, key);
+    if (!value) {
+        return std::nullopt;
+    }
+    if (!value->isString()) {
+        throw InvalidArgument(std::string(key) + " must be a string");
+    }
+    return value->as<std::string>();
+}
+
+static std::optional<int> positiveIntOption(val const& options, char const* key) {
+    auto value = optionValue(options, key);
+    if (!value) {
+        return std::nullopt;
+    }
+    if (value->typeOf().as<std::string>() != "number") {
+        throw InvalidArgument(std::string(key) + " must be a number");
+    }
+    double const number = value->as<double>();
+    if (number < 1 || number > 2147483647.0 || number != std::floor(number)) {
+        throw InvalidArgument(std::string(key) + " must be an integer from 1 to 2^31-1");
+    }
+    return static_cast<int>(number);
+}
+
+// A string option whose value must be one of `names`; returns its index.
+static std::optional<size_t> choiceOption(val const& options, char const* key, std::vector<std::string> const& names) {
+    auto value = stringOption(options, key);
+    if (!value) {
+        return std::nullopt;
+    }
+    auto found = std::find(names.begin(), names.end(), *value);
+    if (found == names.end()) {
+        throw InvalidArgument(std::string(key) + ": unknown value " + *value);
+    }
+    return static_cast<size_t>(found - names.begin());
+}
+
+// A PDF name, with or without leading slash; returned with the slash.
+static std::optional<std::string> nameOption(val const& options, char const* key) {
+    auto value = stringOption(options, key);
+    if (!value) {
+        return std::nullopt;
+    }
+    std::string name = (!value->empty() && (*value)[0] == '/') ? *value : "/" + *value;
+    if (name == "/") {
+        throw InvalidArgument(std::string(key) + " must not be empty");
+    }
+    return name;
+}
+
+// The keys each operation accepts.
+static std::vector<std::string> const LOAD_OPTION_KEYS = {"password"};
+static std::vector<std::string> const GET_IMAGES_OPTION_KEYS = {"recursive"};
+static std::vector<std::string> const GET_STREAM_DATA_OPTION_KEYS = {"decodeLevel"};
+static std::vector<std::string> const IMAGE_METADATA_KEYS = {"width", "height", "bitsPerComponent", "colorSpace", "filter"};
+static std::vector<std::string> const WRITE_OPTION_KEYS = {"preserveEncryption", "compressStreams", "objectStreams"};
+static std::vector<std::string> const CONTENT_FILTER_OPTION_KEYS = {"preset"};
+
+// qpdf_stream_decode_level_e and qpdf_object_stream_e, by the names of
+// qpdf's command line (--decode-level, --object-streams).
+static std::vector<std::string> const DECODE_LEVELS = {"none", "generalized", "specialized", "all"};
+static qpdf_stream_decode_level_e const DECODE_LEVEL_VALUES[] = {
+    qpdf_dl_none, qpdf_dl_generalized, qpdf_dl_specialized, qpdf_dl_all};
+static std::vector<std::string> const OBJECT_STREAM_MODES = {"disable", "preserve", "generate"};
+static qpdf_object_stream_e const OBJECT_STREAM_MODE_VALUES[] = {qpdf_o_disable, qpdf_o_preserve, qpdf_o_generate};
+
 // --- Exception boundary ---
 
 // Runs `body` and converts every C++ exception into an error result. This is
-// the only place where exceptions are classified into error kinds. (getImages
+// the only place where exceptions are classified into error kinds
+// (InvalidArgument: invalid_argument). (getImages
 // additionally degrades to partial facts on traversal errors by design, and
 // getImagePaints reports every failure to read content as damaged_pdf; see there.)
 template <typename Body>
 static val guarded(Body&& body) {
     try {
         return body();
+    } catch (InvalidArgument const& e) {
+        return makeError(e.what(), "invalid_argument");
     } catch (QPDFExc const& e) {
         return makeError(e.what(), errorKindOf(e));
     } catch (std::exception const& e) {
@@ -1335,19 +1458,35 @@ public:
     QpdfWasmWrapper() : qpdf_(nullptr), closed_(false) {}
 
     /**
-     * Load a PDF from a Uint8Array (JS) without password.
+     * Load a PDF from a Uint8Array (JS). Options (LOAD_OPTION_KEYS):
+     * password, the password qpdf opens the file with (processMemoryFile).
      * Returns {success: true} or {success: false, kind, error}.
      */
-    val loadPdf(val uint8Array) {
-        return load(uint8Array, nullptr);
-    }
+    val loadPdf(val uint8Array, val options) {
+        if (closed_) {
+            return makeDisposedError();
+        }
+        val result = guarded([&]() {
+            checkOptionKeys(options, LOAD_OPTION_KEYS, "load options");
+            std::optional<std::string> password = stringOption(options, "password");
 
-    /**
-     * Load an encrypted PDF from a Uint8Array with a password.
-     * Returns {success: true} or {success: false, kind, error}.
-     */
-    val loadPdfWithPassword(val uint8Array, std::string password) {
-        return load(uint8Array, password.c_str());
+            // Copy from JS heap to C++ heap; qpdf reads from this buffer
+            copyFromJs(uint8Array, inputBuffer_);
+
+            // Create a fresh QPDF instance
+            qpdf_ = std::make_unique<QPDF>();
+            qpdf_->processMemoryFile(
+                "input.pdf",
+                reinterpret_cast<char const*>(inputBuffer_.data()),
+                inputBuffer_.size(),
+                password ? password->c_str() : nullptr
+            );
+            return makeSuccess();
+        });
+        if (!result["success"].as<bool>()) {
+            qpdf_.reset();
+        }
+        return result;
     }
 
     /**
@@ -1367,8 +1506,10 @@ public:
      * Errors during traversal are not reported; the images collected so far
      * are returned.
      */
-    val getImages(bool recursive) {
+    val getImages(val options) {
         return withDocument([&]() {
+            checkOptionKeys(options, GET_IMAGES_OPTION_KEYS, "image options");
+            bool const recursive = boolOption(options, "recursive").value_or(false);
             Catalog catalog;
 
             try {
@@ -1416,21 +1557,48 @@ public:
     }
 
     /**
-     * Read the decoded (uncompressed) image stream data for a given object.
-     * Returns a typed_memory_view as Uint8Array.
-     * Decodes all filters (Flate, DCT, etc.) to produce raw pixel data.
+     * Stream data of any stream object (QPDFObjectHandle::getStreamData).
+     * Options (GET_STREAM_DATA_OPTION_KEYS): decodeLevel, one of
+     * DECODE_LEVELS; absent means qpdf's default (generalized). Fails, as in
+     * qpdf, when the data cannot be fully decoded at that level (at level
+     * none: every filtered stream); getRawStreamData reads the stored bytes.
+     * Returns a typed_memory_view.
      */
-    val getImageStreamData(int objId, int generation) {
-        return readStream(objId, generation, true);
+    val getStreamData(int objId, int generation, val options) {
+        return withDocument([&]() {
+            checkOptionKeys(options, GET_STREAM_DATA_OPTION_KEYS, "stream data options");
+            std::optional<size_t> level = choiceOption(options, "decodeLevel", DECODE_LEVELS);
+            QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
+            if (!obj.isStream()) {
+                return makeError(notAStream(objId, generation), "invalid_argument");
+            }
+            std::shared_ptr<Buffer> buf =
+                level ? obj.getStreamData(DECODE_LEVEL_VALUES[*level]) : obj.getStreamData();
+
+            // Copy into member buffer so the typed_memory_view stays valid
+            outputBuffer_.assign(buf->getBuffer(), buf->getBuffer() + buf->getSize());
+
+            return val(typed_memory_view(outputBuffer_.size(), outputBuffer_.data()));
+        });
     }
 
     /**
-     * Read the raw (compressed/encoded) stream data without decoding.
-     * Returns a typed_memory_view as Uint8Array.
-     * Returns the stream bytes as-is (no filter decoding applied).
+     * The stream's data as stored, decrypted but with no filter removed
+     * (QPDFObjectHandle::getRawStreamData). Returns a typed_memory_view.
      */
-    val getRawImageStreamData(int objId, int generation) {
-        return readStream(objId, generation, false);
+    val getRawStreamData(int objId, int generation) {
+        return withDocument([&]() {
+            QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
+            if (!obj.isStream()) {
+                return makeError(notAStream(objId, generation), "invalid_argument");
+            }
+            std::shared_ptr<Buffer> buf = obj.getRawStreamData();
+
+            // Copy into member buffer so the typed_memory_view stays valid
+            outputBuffer_.assign(buf->getBuffer(), buf->getBuffer() + buf->getSize());
+
+            return val(typed_memory_view(outputBuffer_.size(), outputBuffer_.data()));
+        });
     }
 
     /**
@@ -1485,18 +1653,25 @@ public:
      * Replace an image stream with new data and metadata.
      * Accepts Uint8Array for data and a val object for metadata.
      *
-     * Metadata fields:
-     *   width (int): 0 means keep existing
-     *   height (int): 0 means keep existing
-     *   bitsPerComponent (int): 0 means keep existing
-     *   colorSpace (string): empty means keep existing
-     *   filter (string): empty means keep existing
+     * Metadata (IMAGE_METADATA_KEYS); an absent key keeps the dictionary
+     * entry as it is:
+     *   width, height, bitsPerComponent  integers from 1 to 2^31-1
+     *   colorSpace, filter                PDF names, with or without leading
+     *                                     slash, not empty
+     * Without filter the stream keeps its /Filter and /DecodeParms.
      *
      * Always updates /Length to the new data byte length.
-     * Returns {success: true} or {success: false, error: "..."}.
+     * Returns {success: true} or {success: false, kind, error}.
      */
     val replaceImageStream(int objId, int generation, val uint8Array, val metadata) {
         return withDocument([&]() {
+            checkOptionKeys(metadata, IMAGE_METADATA_KEYS, "image metadata");
+            std::optional<int> width = positiveIntOption(metadata, "width");
+            std::optional<int> height = positiveIntOption(metadata, "height");
+            std::optional<int> bitsPerComponent = positiveIntOption(metadata, "bitsPerComponent");
+            std::optional<std::string> colorSpace = nameOption(metadata, "colorSpace");
+            std::optional<std::string> filter = nameOption(metadata, "filter");
+
             // Get the object and verify it's a stream
             QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
             if (!obj.isStream()) {
@@ -1508,27 +1683,12 @@ public:
             copyFromJs(uint8Array, data);
             size_t length = data.size();
 
-            // Read metadata fields from the val object
-            int width = metadata["width"].as<int>();
-            int height = metadata["height"].as<int>();
-            int bitsPerComponent = metadata["bitsPerComponent"].as<int>();
-            std::string colorSpace = metadata["colorSpace"].as<std::string>();
-            std::string filter = metadata["filter"].as<std::string>();
-
-            // Determine the filter object for replaceStreamData
+            // The filter for replaceStreamData: the new one, or the stream's own
             QPDFObjectHandle filterObj = QPDFObjectHandle::newNull();
             QPDFObjectHandle decodeParms = QPDFObjectHandle::newNull();
-
-            // Normalize filter: ensure leading slash (PDF name convention)
-            if (!filter.empty() && filter[0] != '/') {
-                filter = "/" + filter;
-            }
-
-            if (!filter.empty()) {
-                // Use the provided filter
-                filterObj = QPDFObjectHandle::newName(filter);
+            if (filter) {
+                filterObj = QPDFObjectHandle::newName(*filter);
             } else {
-                // Keep the original filter if it exists
                 QPDFObjectHandle dict = obj.getDict();
                 if (dict.hasKey("/Filter")) {
                     filterObj = dict.getKey("/Filter");
@@ -1538,48 +1698,26 @@ public:
                 }
             }
 
-            // Create the buffer for replaceStreamData
             auto buf = std::make_shared<Buffer>(data.size());
             std::memcpy(buf->getBuffer(), data.data(), data.size());
-
-            // Replace the stream data
             obj.replaceStreamData(buf, filterObj, decodeParms);
 
-            // Update dictionary keys
             QPDFObjectHandle dict = obj.getDict();
-
-            // Always update /Length to the new data byte length
-            dict.replaceKey("/Length",
-                QPDFObjectHandle::newInteger(static_cast<long long>(length)));
-
-            // Update /Width only if metadata width > 0
-            if (width > 0) {
-                dict.replaceKey("/Width",
-                    QPDFObjectHandle::newInteger(width));
+            dict.replaceKey("/Length", QPDFObjectHandle::newInteger(static_cast<long long>(length)));
+            if (width) {
+                dict.replaceKey("/Width", QPDFObjectHandle::newInteger(*width));
             }
-
-            // Update /Height only if metadata height > 0
-            if (height > 0) {
-                dict.replaceKey("/Height",
-                    QPDFObjectHandle::newInteger(height));
+            if (height) {
+                dict.replaceKey("/Height", QPDFObjectHandle::newInteger(*height));
             }
-
-            // Update /BitsPerComponent only if metadata bitsPerComponent > 0
-            if (bitsPerComponent > 0) {
-                dict.replaceKey("/BitsPerComponent",
-                    QPDFObjectHandle::newInteger(bitsPerComponent));
+            if (bitsPerComponent) {
+                dict.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(*bitsPerComponent));
             }
-
-            // Update /ColorSpace only if metadata colorSpace is non-empty
-            if (!colorSpace.empty()) {
-                dict.replaceKey("/ColorSpace",
-                    QPDFObjectHandle::newName("/" + colorSpace));
+            if (colorSpace) {
+                dict.replaceKey("/ColorSpace", QPDFObjectHandle::newName(*colorSpace));
             }
-
-            // Update /Filter only if metadata filter is non-empty
-            if (!filter.empty()) {
-                dict.replaceKey("/Filter",
-                    QPDFObjectHandle::newName(filter));
+            if (filter) {
+                dict.replaceKey("/Filter", QPDFObjectHandle::newName(*filter));
             }
 
             return makeSuccess();
@@ -1597,9 +1735,12 @@ public:
     /**
      * Write the (modified) PDF to a memory buffer.
      *
-     * preserveEncryption=true keeps the source document's encryption
-     * (QPDFWriter default); false writes an unencrypted PDF. compact=true
-     * compresses every stream and generates object streams.
+     * Options (WRITE_OPTION_KEYS), each a QPDFWriter setting; an absent key
+     * leaves QPDFWriter's default:
+     *   preserveEncryption  setPreserveEncryption (default true)
+     *   compressStreams     setCompressStreams (default true)
+     *   objectStreams       setObjectStreamMode, one of OBJECT_STREAM_MODES
+     *                       (default preserve)
      * Returns a typed_memory_view as Uint8Array that remains valid until
      * the next call that modifies outputBuffer_.
      *
@@ -1608,15 +1749,23 @@ public:
      * pointer remains valid until the caller copies it out (or until the next
      * call that overwrites outputBuffer_).
      */
-    val writePdf(bool preserveEncryption, bool compact) {
+    val writePdf(val options) {
         return withDocument([&]() {
+            checkOptionKeys(options, WRITE_OPTION_KEYS, "write options");
+            std::optional<bool> preserveEncryption = boolOption(options, "preserveEncryption");
+            std::optional<bool> compressStreams = boolOption(options, "compressStreams");
+            std::optional<size_t> objectStreams = choiceOption(options, "objectStreams", OBJECT_STREAM_MODES);
+
             QPDFWriter writer(*qpdf_);
             writer.setOutputMemory();
-            writer.setPreserveEncryption(preserveEncryption);
-            if (compact) {
-                // Every stream compressed, objects packed into object streams
-                writer.setCompressStreams(true);
-                writer.setObjectStreamMode(qpdf_o_generate);
+            if (preserveEncryption) {
+                writer.setPreserveEncryption(*preserveEncryption);
+            }
+            if (compressStreams) {
+                writer.setCompressStreams(*compressStreams);
+            }
+            if (objectStreams) {
+                writer.setObjectStreamMode(OBJECT_STREAM_MODE_VALUES[*objectStreams]);
             }
             // Use default decode level - QPDFWriter handles replaced streams correctly
             writer.write();
@@ -1729,14 +1878,17 @@ public:
     /**
      * Filter the content streams of every page, and of the form XObjects
      * they draw (each once), with a preset (see "Content filter" above).
+     * Options (CONTENT_FILTER_OPTION_KEYS): preset.
      * Returns {pageStreams, formStreams, operatorsKept, operatorsRemoved}.
      *
      * All streams or none: content that cannot be read reliably (a bad
      * token, anything qpdf warns about) fails with damaged_pdf and leaves
      * the document unchanged. An unknown preset is invalid_argument.
      */
-    val filterContent(std::string presetName) {
+    val filterContent(val options) {
         return withDocument([&]() {
+            checkOptionKeys(options, CONTENT_FILTER_OPTION_KEYS, "content filter options");
+            std::string const presetName = stringOption(options, "preset").value_or("");
             std::optional<ContentFilterPreset> preset = contentFilterPreset(presetName);
             if (!preset) {
                 return makeError("Unknown content filter preset: " + presetName, "invalid_argument");
@@ -1830,49 +1982,6 @@ private:
         });
     }
 
-    // Loads a PDF; password == nullptr means no password.
-    val load(val const& uint8Array, char const* password) {
-        if (closed_) {
-            return makeDisposedError();
-        }
-        val result = guarded([&]() {
-            // Copy from JS heap to C++ heap; qpdf reads from this buffer
-            copyFromJs(uint8Array, inputBuffer_);
-
-            // Create a fresh QPDF instance
-            qpdf_ = std::make_unique<QPDF>();
-            qpdf_->processMemoryFile(
-                "input.pdf",
-                reinterpret_cast<char const*>(inputBuffer_.data()),
-                inputBuffer_.size(),
-                password
-            );
-            return makeSuccess();
-        });
-        if (!result["success"].as<bool>()) {
-            qpdf_.reset();
-        }
-        return result;
-    }
-
-    // Reads stream data of an object, decoded (all filters) or raw.
-    val readStream(int objId, int generation, bool decode) {
-        return withDocument([&]() {
-            QPDFObjectHandle obj = qpdf_->getObjectByID(objId, generation);
-            if (!obj.isStream()) {
-                return makeError(notAStream(objId, generation), "invalid_argument");
-            }
-
-            std::shared_ptr<Buffer> buf =
-                decode ? obj.getStreamData(qpdf_dl_all) : obj.getRawStreamData();
-
-            // Copy into member buffer so the typed_memory_view stays valid
-            outputBuffer_.assign(buf->getBuffer(), buf->getBuffer() + buf->getSize());
-
-            return val(typed_memory_view(outputBuffer_.size(), outputBuffer_.data()));
-        });
-    }
-
     std::unique_ptr<QPDF> qpdf_;
     std::vector<uint8_t> inputBuffer_;   // Keeps PDF data alive for qpdf
     std::vector<uint8_t> outputBuffer_;  // Keeps typed_memory_view valid
@@ -1888,10 +1997,9 @@ EMSCRIPTEN_BINDINGS(qpdf_wrapper) {
     class_<QpdfWasmWrapper>("QpdfWasmWrapper")
         .constructor<>()
         .function("loadPdf", &QpdfWasmWrapper::loadPdf)
-        .function("loadPdfWithPassword", &QpdfWasmWrapper::loadPdfWithPassword)
         .function("getImages", &QpdfWasmWrapper::getImages)
-        .function("getImageStreamData", &QpdfWasmWrapper::getImageStreamData)
-        .function("getRawImageStreamData", &QpdfWasmWrapper::getRawImageStreamData)
+        .function("getStreamData", &QpdfWasmWrapper::getStreamData)
+        .function("getRawStreamData", &QpdfWasmWrapper::getRawStreamData)
         .function("replaceImageStream", &QpdfWasmWrapper::replaceImageStream)
         .function("isEncrypted", &QpdfWasmWrapper::isEncrypted)
         .function("writePdf", &QpdfWasmWrapper::writePdf)

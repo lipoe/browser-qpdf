@@ -3,7 +3,7 @@
  *
  * Reduces content-filter.pdf to its text content the way a consumer would
  * (filterContent, removeUnreferencedResources, removeDocumentParts,
- * writePdf compact), reloads the result and filters it again. The same
+ * writePdf with object streams), reloads the result and filters it again. The same
  * observation runs in Node (Vitest), in a browser page and in a Web Worker
  * (Playwright) and is compared with CONTENT_FILTER_EXPECTED.
  *
@@ -31,12 +31,12 @@ export function observeContentFilter(api, bytes) {
     const doc = api.loadPdf(bytes).value;
     const reloadedDoc = { current: null };
     try {
-        const original = value(doc.writePdf({ preserveEncryption: false, compact: true }));
+        const original = value(doc.writePdf({ preserveEncryption: false, objectStreams: 'generate' }));
         const first = value(doc.filterContent({ preset: 'text' }));
         value(doc.removeUnreferencedResources());
         const imagesAfterCleanup = value(doc.getImages({ recursive: true })).length;
         value(doc.removeDocumentParts(ALL_PARTS));
-        const reduced = value(doc.writePdf({ preserveEncryption: false, compact: true }));
+        const reduced = value(doc.writePdf({ preserveEncryption: false, objectStreams: 'generate' }));
         const reducedText = new TextDecoder('latin1').decode(reduced);
 
         reloadedDoc.current = api.loadPdf(reduced).value;

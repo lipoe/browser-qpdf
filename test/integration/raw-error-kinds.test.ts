@@ -15,12 +15,12 @@ const TRIGGERS: Record<(typeof RAW_ERROR_KINDS)[number], (wrapper: RawWrapper) =
     damaged_pdf: (w) => w.loadPdf(new Uint8Array([1, 2, 3])),
     invalid_argument: (w) => {
         w.loadPdf(loadFixture('multi-image.pdf'));
-        return w.getImageStreamData(99, 0);
+        return w.getStreamData(99, 0, undefined);
     },
     disposed: (w) => {
         w.loadPdf(loadFixture('multi-image.pdf'));
         w.close();
-        return w.writePdf(true);
+        return w.writePdf(undefined);
     },
     unknown: (w) => w.isEncrypted(), // nothing loaded
 };
@@ -34,22 +34,12 @@ describe('Raw wrapper error kinds (real WASM)', () => {
     });
 
     it.each([
-        ['getImages', (w: RawWrapper) => w.getImages(false)],
-        ['getImageStreamData', (w: RawWrapper) => w.getImageStreamData(1, 0)],
-        ['getRawImageStreamData', (w: RawWrapper) => w.getRawImageStreamData(1, 0)],
-        [
-            'replaceImageStream',
-            (w: RawWrapper) =>
-                w.replaceImageStream(1, 0, new Uint8Array(1), {
-                    width: 0,
-                    height: 0,
-                    bitsPerComponent: 0,
-                    colorSpace: '',
-                    filter: '',
-                }),
-        ],
+        ['getImages', (w: RawWrapper) => w.getImages({})],
+        ['getStreamData', (w: RawWrapper) => w.getStreamData(1, 0, {})],
+        ['getRawStreamData', (w: RawWrapper) => w.getRawStreamData(1, 0)],
+        ['replaceImageStream', (w: RawWrapper) => w.replaceImageStream(1, 0, new Uint8Array(1), {})],
         ['isEncrypted', (w: RawWrapper) => w.isEncrypted()],
-        ['writePdf', (w: RawWrapper) => w.writePdf(true)],
+        ['writePdf', (w: RawWrapper) => w.writePdf({})],
         ['readImage', (w: RawWrapper) => w.readImage(1, 0)],
         ['getPageCount', (w: RawWrapper) => w.getPageCount()],
         ['getPageInfo', (w: RawWrapper) => w.getPageInfo(0)],

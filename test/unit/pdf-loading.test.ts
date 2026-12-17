@@ -10,7 +10,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createQpdfImageStreams } from '../../src/index.js';
+import { createQpdfImageStreams, type QpdfImageStreams } from '../../src/index.js';
 import { mockWasm } from '../__mocks__/qpdf-image-stream.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -24,10 +24,9 @@ describe('PDF Loading', () => {
     beforeEach(() => {
         // Reset all mock functions to defaults before each test
         mockWasm.loadPdf = null;
-        mockWasm.loadPdfWithPassword = null;
         mockWasm.getImages = null;
-        mockWasm.getImageStreamData = null;
-        mockWasm.getRawImageStreamData = null;
+        mockWasm.getStreamData = null;
+        mockWasm.getRawStreamData = null;
         mockWasm.replaceImageStream = null;
         mockWasm.writePdf = null;
         mockWasm.close = null;
@@ -219,13 +218,22 @@ describe('PDF Loading', () => {
         });
     });
 
-    describe('Password-Protected PDF Loading (mocked WASM)', () => {
+    // loadPdf(data, { password }) and the deprecated loadPdfWithPassword(data, password)
+    // both reach the raw loadPdf with { password }.
+    const withPassword = {
+        'loadPdf(data, { password })': (qpdf: QpdfImageStreams, data: Uint8Array, password: string) =>
+            qpdf.loadPdf(data, { password }),
+        'loadPdfWithPassword (deprecated)': (qpdf: QpdfImageStreams, data: Uint8Array, password: string) =>
+            qpdf.loadPdfWithPassword(data, password),
+    };
+
+    describe.each(Object.entries(withPassword))('Password-Protected PDF Loading (mocked WASM): %s', (_name, load) => {
         it('should return ok:true with correct password', async () => {
-            mockWasm.loadPdfWithPassword = () => ({ success: true });
+            mockWasm.loadPdf = () => ({ success: true });
 
             const qpdf = await createQpdfImageStreams();
             const pdfData = loadFixture('simple-one-image.pdf');
-            const result = qpdf.loadPdfWithPassword(pdfData, 'correct-password');
+            const result = load(qpdf, pdfData, 'correct-password');
 
             expect(result.ok).toBe(true);
             if (result.ok) {
@@ -237,30 +245,30 @@ describe('PDF Loading', () => {
 
         it('should pass Uint8Array and password to WASM wrapper', async () => {
             let receivedData: Uint8Array | null = null;
-            let receivedPassword: string | null = null;
-            mockWasm.loadPdfWithPassword = (data: Uint8Array, password: string) => {
+            let receivedOptions: unknown = null;
+            mockWasm.loadPdf = (data: Uint8Array, options: unknown) => {
                 receivedData = data;
-                receivedPassword = password;
+                receivedOptions = options;
                 return { success: true };
             };
 
             const qpdf = await createQpdfImageStreams();
             const pdfData = loadFixture('simple-one-image.pdf');
-            qpdf.loadPdfWithPassword(pdfData, 'my-secret');
+            load(qpdf, pdfData, 'my-secret');
 
             expect(receivedData).toBe(pdfData);
-            expect(receivedPassword).toBe('my-secret');
+            expect(receivedOptions).toStrictEqual({ password: 'my-secret' });
         });
 
         it('should return ok:false with wrong password', async () => {
-            mockWasm.loadPdfWithPassword = () => ({
+            mockWasm.loadPdf = () => ({
                 success: false,
                 error: 'invalid password',
             });
 
             const qpdf = await createQpdfImageStreams();
             const pdfData = loadFixture('simple-one-image.pdf');
-            const result = qpdf.loadPdfWithPassword(pdfData, 'wrong-password');
+            const result = load(qpdf, pdfData, 'wrong-password');
 
             expect(result.ok).toBe(false);
             if (!result.ok) {
@@ -269,14 +277,14 @@ describe('PDF Loading', () => {
         });
 
         it('should return ok:false when empty password fails for encrypted PDF', async () => {
-            mockWasm.loadPdfWithPassword = () => ({
+            mockWasm.loadPdf = () => ({
                 success: false,
                 error: 'password required for encrypted file',
             });
 
             const qpdf = await createQpdfImageStreams();
             const pdfData = loadFixture('simple-one-image.pdf');
-            const result = qpdf.loadPdfWithPassword(pdfData, '');
+            const result = load(qpdf, pdfData, '');
 
             expect(result.ok).toBe(false);
             if (!result.ok) {
@@ -286,13 +294,13 @@ describe('PDF Loading', () => {
         });
 
         it('should handle WASM exception during password-protected loading', async () => {
-            mockWasm.loadPdfWithPassword = () => {
+            mockWasm.loadPdf = () => {
                 throw new Error('Decryption error');
             };
 
             const qpdf = await createQpdfImageStreams();
             const pdfData = loadFixture('simple-one-image.pdf');
-            const result = qpdf.loadPdfWithPassword(pdfData, 'test');
+            const result = load(qpdf, pdfData, 'test');
 
             expect(result.ok).toBe(false);
             if (!result.ok) {

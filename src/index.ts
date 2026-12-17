@@ -26,7 +26,12 @@ import type {
     ContentFilterOptions,
     ContentFilterReport,
     CreateOptions,
+    DecodeLevel,
     DocumentPart,
+    ImagesOptions,
+    LoadOptions,
+    ObjectStreamMode,
+    StreamDataOptions,
     QpdfImageStreams,
     Result,
     PdfDocument,
@@ -47,6 +52,7 @@ import {
     type ErrorContext,
 } from './errors.js';
 import type { RawStatus, RawWrapper, WasmModule, WasmModuleFactory } from './raw.js';
+import { DOCUMENT_PARTS, OPTION_KEYS, OPTION_VALUES, wireOptions } from './options.js';
 
 // Public error contract
 export { ERROR_CODES, type ErrorCode } from './errors.js';
@@ -73,6 +79,11 @@ export type {
     ContentFilterOptions,
     ContentFilterReport,
     DocumentPart,
+    ObjectStreamMode,
+    DecodeLevel,
+    StreamDataOptions,
+    LoadOptions,
+    ImagesOptions,
 } from './types.js';
 
 // --- Calling the raw wrapper (error mapping: see errors.ts) ---
@@ -166,13 +177,36 @@ function validateWriteOptions(options?: WriteOptions): Result<never> | undefined
     if (options === undefined) return undefined;
     if (options.preserveEncryption !== undefined && typeof options.preserveEncryption !== 'boolean')
         return invalidInput('Invalid option: preserveEncryption must be a boolean');
-    if (options.compact !== undefined && typeof options.compact !== 'boolean')
-        return invalidInput('Invalid option: compact must be a boolean');
+    if (options.compressStreams !== undefined && typeof options.compressStreams !== 'boolean')
+        return invalidInput('Invalid option: compressStreams must be a boolean');
+    if (options.objectStreams !== undefined && !isOneOf(options.objectStreams, OBJECT_STREAM_MODES))
+        return invalidInput(`Invalid option: objectStreams must be one of ${OBJECT_STREAM_MODES.join(', ')}`);
     return undefined;
 }
 
-/** Every ContentFilterPreset; the C++ wrapper defines what each one keeps. */
-const CONTENT_FILTER_PRESETS: readonly string[] = ['text'] satisfies readonly ContentFilterOptions['preset'][];
+const OBJECT_STREAM_MODES: readonly string[] = OPTION_VALUES.objectStreams;
+const DECODE_LEVELS: readonly string[] = OPTION_VALUES.decodeLevel;
+
+function isOneOf(value: unknown, names: readonly string[]): boolean {
+    return typeof value === 'string' && names.includes(value);
+}
+
+function validateStreamDataOptions(options?: StreamDataOptions): Result<never> | undefined {
+    if (!isOptionalObject(options)) return invalidInput('Invalid options: must be an object');
+    if (options?.decodeLevel !== undefined && !isOneOf(options.decodeLevel, DECODE_LEVELS))
+        return invalidInput(`Invalid option: decodeLevel must be one of ${DECODE_LEVELS.join(', ')}`);
+    return undefined;
+}
+
+function validateLoadOptions(options?: LoadOptions): Result<never> | undefined {
+    if (!isOptionalObject(options)) return invalidInput('Invalid options: must be an object');
+    if (options?.password !== undefined && typeof options.password !== 'string') {
+        return invalidInput('Invalid option: password must be a string');
+    }
+    return undefined;
+}
+
+const CONTENT_FILTER_PRESETS: readonly string[] = OPTION_VALUES.preset;
 
 function validateContentFilterOptions(options: ContentFilterOptions): Result<never> | undefined {
     if (options === null || typeof options !== 'object')
@@ -183,19 +217,10 @@ function validateContentFilterOptions(options: ContentFilterOptions): Result<nev
     return undefined;
 }
 
-/** Every DocumentPart; the C++ wrapper defines which keys each one removes. */
-const DOCUMENT_PARTS: readonly string[] = [
-    'editorData',
-    'thumbnails',
-    'metadata',
-    'structure',
-    'embeddedFiles',
-] satisfies readonly DocumentPart[];
-
 function validateDocumentParts(parts: DocumentPart[]): Result<never> | undefined {
     if (!Array.isArray(parts)) return invalidInput('Invalid parts: must be an array');
     for (const part of parts as unknown[]) {
-        if (typeof part !== 'string' || !DOCUMENT_PARTS.includes(part))
+        if (typeof part !== 'string' || !(DOCUMENT_PARTS as readonly string[]).includes(part))
             return invalidInput(`Invalid part: must be one of ${DOCUMENT_PARTS.join(', ')}`);
     }
     return undefined;
@@ -206,7 +231,7 @@ function isOptionalObject(value: unknown): boolean {
     return value === undefined || (value !== null && typeof value === 'object');
 }
 
-function validateGetImagesOptions(options?: { recursive?: boolean }): Result<never> | undefined {
+function validateGetImagesOptions(options?: ImagesOptions): Result<never> | undefined {
     if (!isOptionalObject(options)) return invalidInput('Invalid options: must be an object');
     if (options?.recursive !== undefined && typeof options.recursive !== 'boolean')
         return invalidInput('Invalid option: recursive must be a boolean');
@@ -243,10 +268,7 @@ function validateMetadata(metadata?: Partial<ImageMetadata>): Result<never> | un
     return undefined;
 }
 
-/**
- * PDF name as the C++ wrapper expects it: without leading slash (the wrapper
- * adds it). Accepts names with or without slash.
- */
+/** PDF name without its leading slash (names are accepted with or without one). */
 function toWrapperName(name: string): string {
     return name.startsWith('/') ? name.slice(1) : name;
 }
@@ -300,42 +322,61 @@ export async function createQpdfImageStreams(
                 return closed ? disposed() : guarded(operation);
             }
 
-            return {
-                getImages(options?: { recursive?: boolean }): Result<ImageInfo[]> {
+            const pdfDocument: PdfDocument = {
+                getImages(options?: ImagesOptions): Result<ImageInfo[]> {
                     return withDocument(() => {
                         const invalid = validateGetImagesOptions(options);
                         if (invalid) return invalid;
-                        const recursive = options?.recursive ?? false;
                         return callRaw(
-                            () => wrapper.getImages(recursive),
+                            () => wrapper.getImages(wireOptions(options, OPTION_KEYS.getImages)),
                             (value) => value as ImageInfo[],
                             'Failed to get images'
                         );
                     });
                 },
 
-                getImageStreamData(objId: number, generation: number): Result<Uint8Array> {
+                getStreamData(
+                    objId: number,
+                    generation: number,
+                    options?: StreamDataOptions
+                ): Result<Uint8Array> {
                     return withDocument(
                         () =>
                             validateObjectRef(objId, generation) ??
+                            validateStreamDataOptions(options) ??
                             callRaw(
-                                () => wrapper.getImageStreamData(objId, generation),
+                                () =>
+                                    wrapper.getStreamData(
+                                        objId,
+                                        generation,
+                                        wireOptions(options, OPTION_KEYS.getStreamData)
+                                    ),
                                 copyBytes,
                                 'Failed to get stream data'
                             )
                     );
                 },
 
-                getRawImageStreamData(objId: number, generation: number): Result<Uint8Array> {
+                getRawStreamData(objId: number, generation: number): Result<Uint8Array> {
                     return withDocument(
                         () =>
                             validateObjectRef(objId, generation) ??
                             callRaw(
-                                () => wrapper.getRawImageStreamData(objId, generation),
+                                () => wrapper.getRawStreamData(objId, generation),
                                 copyBytes,
                                 'Failed to get raw stream data'
                             )
                     );
+                },
+
+                // Deprecated, frozen: delegates (test/unit/wrapper-boundary.test.ts)
+                getImageStreamData(objId: number, generation: number): Result<Uint8Array> {
+                    return pdfDocument.getStreamData(objId, generation, { decodeLevel: 'all' });
+                },
+
+                // Deprecated, frozen: delegates (test/unit/wrapper-boundary.test.ts)
+                getRawImageStreamData(objId: number, generation: number): Result<Uint8Array> {
+                    return pdfDocument.getRawStreamData(objId, generation);
                 },
 
                 readImage(objId: number, generation: number): Result<EncodedImage> {
@@ -397,18 +438,14 @@ export async function createQpdfImageStreams(
                             validateObjectRef(objId, generation) ?? validateMetadata(metadata);
                         if (invalid) return invalid;
 
-                        // Wire format for the C++ wrapper: 0 / '' mean "keep original".
-                        // Validation guarantees that provided values are never 0 / ''.
-                        const wasmMetadata = {
-                            width: metadata?.width ?? 0,
-                            height: metadata?.height ?? 0,
-                            bitsPerComponent: metadata?.bitsPerComponent ?? 0,
-                            colorSpace: metadata?.colorSpace ? toWrapperName(metadata.colorSpace) : '',
-                            filter: metadata?.filter ? toWrapperName(metadata.filter) : '',
-                        };
-
                         return callRaw(
-                            () => wrapper.replaceImageStream(objId, generation, data, wasmMetadata),
+                            () =>
+                                wrapper.replaceImageStream(
+                                    objId,
+                                    generation,
+                                    data,
+                                    wireOptions(metadata, OPTION_KEYS.replaceImageStream)
+                                ),
                             () => undefined,
                             'Failed to replace stream'
                         );
@@ -420,7 +457,7 @@ export async function createQpdfImageStreams(
                         () =>
                             validateContentFilterOptions(options) ??
                             callRaw(
-                                () => wrapper.filterContent(options.preset),
+                                () => wrapper.filterContent(wireOptions(options, OPTION_KEYS.filterContent)),
                                 (value) => value as ContentFilterReport,
                                 'Failed to filter content'
                             )
@@ -463,10 +500,8 @@ export async function createQpdfImageStreams(
                     return withDocument(() => {
                         const invalid = validateWriteOptions(options);
                         if (invalid) return invalid;
-                        const preserveEncryption = options?.preserveEncryption ?? true;
-                        const compact = options?.compact ?? false;
                         return callRaw(
-                            () => wrapper.writePdf(preserveEncryption, compact),
+                            () => wrapper.writePdf(wireOptions(options, OPTION_KEYS.writePdf)),
                             copyBytes,
                             'Failed to write PDF'
                         );
@@ -483,16 +518,16 @@ export async function createQpdfImageStreams(
                     }
                 },
             };
+            return pdfDocument;
         }
 
         /** Load a PDF into a fresh wrapper instance (one per document). */
-        function load(
-            data: Uint8Array,
-            context: 'loadPdf' | 'loadPdfWithPassword',
-            loadInto: (wrapper: RawWrapper) => RawStatus
-        ): Result<PdfDocument> {
-            const invalid = validatePdfInput(data);
+        function load(data: Uint8Array, options: LoadOptions | undefined): Result<PdfDocument> {
+            const invalid = validatePdfInput(data) ?? validateLoadOptions(options);
             if (invalid) return invalid;
+            const context = options?.password === undefined ? 'load' : 'loadWithPassword';
+            const loadInto = (wrapper: RawWrapper): RawStatus =>
+                wrapper.loadPdf(data, wireOptions(options, OPTION_KEYS.loadPdf));
 
             return callRaw(
                 () => {
@@ -514,21 +549,17 @@ export async function createQpdfImageStreams(
             );
         }
 
-        return {
-            loadPdf(data: Uint8Array): Result<PdfDocument> {
-                return guarded(() => load(data, 'loadPdf', (wrapper) => wrapper.loadPdf(data)));
+        const api: QpdfImageStreams = {
+            loadPdf(data: Uint8Array, options?: LoadOptions): Result<PdfDocument> {
+                return guarded(() => load(data, options));
             },
 
+            // Deprecated, frozen: delegates (test/unit/wrapper-boundary.test.ts)
             loadPdfWithPassword(data: Uint8Array, password: string): Result<PdfDocument> {
-                return guarded(
-                    () =>
-                        validatePassword(password) ??
-                        load(data, 'loadPdfWithPassword', (wrapper) =>
-                            wrapper.loadPdfWithPassword(data, password)
-                        )
-                );
+                return guarded(() => validatePassword(password) ?? api.loadPdf(data, { password }));
             },
         };
+        return api;
     } catch (err: unknown) {
         throw new Error(
             `Failed to initialize WASM module: ${err instanceof Error ? err.message : String(err)}`

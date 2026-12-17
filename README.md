@@ -27,7 +27,7 @@ and for reducing PDFs to the content a task needs (content filter presets).
 - Remove unreferenced fonts and XObjects (`removeUnreferencedResources`) and parts the
   display does not need (`removeDocumentParts`: editor data, thumbnails, metadata,
   structure, embedded files)
-- Write modified PDFs back to `Uint8Array`, optionally compact (`compact`: object streams)
+- Write modified PDFs back to `Uint8Array`, with qpdf's writer settings by name (`compressStreams`, `objectStreams`)
 - No filesystem dependencies — works in browsers, web workers and Node >= 18 (random data comes from `crypto.getRandomValues`)
 
 ## Why this package?
@@ -161,19 +161,19 @@ Three ways to read bytes, three different results:
 
 | Method | Result | Defined by |
 |---|---|---|
-| `getRawImageStreamData` | the stream bytes as stored (still compressed) | the PDF |
+| `getRawStreamData` | the stream bytes as stored (still compressed) | the PDF |
 | `readImage` | container compression removed, codec untouched and named | the PDF (ISO 32000 table 6) |
-| `getImageStreamData` | everything the qpdf build can decode, including JPEG via libjpeg; fails on anything else | the qpdf build; frozen 0.1.0 route |
+| `getStreamData` with a `decodeLevel` | every filter of that qpdf decode level removed (`all`: also JPEG via libjpeg); fails when one remains | qpdf (`--decode-level`) |
 
 ### Password-protected PDFs
 
 ```typescript
-const result = qpdf.loadPdfWithPassword(pdfBytes, 'secret');
+const result = qpdf.loadPdf(pdfBytes, { password: 'secret' });
 ```
 
-`loadPdf` (without password) also opens encrypted PDFs that have no open
+`loadPdf` without password also opens encrypted PDFs that have no open
 password ("owner password only", i.e. only permissions are restricted).
-Both the user and the owner password are accepted by `loadPdfWithPassword`.
+Both the user and the owner password are accepted.
 
 Errors carry a machine-readable `code`, so no message text needs to be checked:
 
@@ -183,7 +183,7 @@ if (!loaded.ok && loaded.code === 'PASSWORD_REQUIRED') {
     // ask the user for a password
 }
 
-const retry = qpdf.loadPdfWithPassword(pdfBytes, password);
+const retry = qpdf.loadPdf(pdfBytes, { password });
 if (!retry.ok && retry.code === 'INVALID_PASSWORD') {
     // ask again
 }
@@ -197,7 +197,7 @@ replacing images). To write an unencrypted copy, open the document and pass
 
 ```typescript
 function decryptPdf(bytes: Uint8Array, password: string): Result<Uint8Array> {
-    const loaded = qpdf.loadPdfWithPassword(bytes, password);
+    const loaded = qpdf.loadPdf(bytes, { password });
     if (!loaded.ok) return loaded; // loaded.code: 'INVALID_PASSWORD', 'INVALID_INPUT', ...
     const plain = loaded.value.writePdf({ preserveEncryption: false });
     loaded.value.close();
@@ -211,7 +211,7 @@ function decryptPdf(bytes: Uint8Array, password: string): Result<Uint8Array> {
 
 To hand a PDF to a text reader without its paths, images and editor data
 (e.g. to sort or analyse it on a server), filter the content, remove what is
-no longer referenced and write compact:
+no longer referenced and write with object streams:
 
 ```typescript
 const doc = qpdf.loadPdf(bytes);
@@ -219,7 +219,7 @@ if (doc.ok) {
     doc.value.filterContent({ preset: 'text' });       // Result<ContentFilterReport>
     doc.value.removeUnreferencedResources();
     doc.value.removeDocumentParts(['editorData', 'thumbnails', 'metadata', 'structure', 'embeddedFiles']);
-    const reduced = doc.value.writePdf({ preserveEncryption: false, compact: true });
+    const reduced = doc.value.writePdf({ preserveEncryption: false, objectStreams: 'generate' });
     doc.value.close();
 }
 ```
@@ -346,7 +346,7 @@ wording may change.
 | `code` | Meaning |
 |---|---|
 | `PASSWORD_REQUIRED` | `loadPdf` on a PDF that needs a password to open |
-| `INVALID_PASSWORD` | `loadPdfWithPassword` with a password that does not open the PDF (also an empty password) |
+| `INVALID_PASSWORD` | `loadPdf` with a `password` that does not open the PDF (also an empty password) |
 | `INVALID_INPUT` | Invalid arguments (wrong type, 256 MB limit, object ID/generation, page index, negative or non-integer metadata, object is not a stream) or data that cannot be read as a PDF, including page content `getImagePaints` cannot read |
 | `DISPOSED` | The document was already closed |
 | `UNKNOWN` | Anything else, see `error` |
@@ -363,16 +363,19 @@ import { ERROR_CODES, type ErrorCode } from '@lipoe/browser-qpdf';
 
 Factory function that loads and initializes the WASM module.
 
-### `QpdfImageStreams.loadPdf(data): Result<PdfDocument>`
+### `QpdfImageStreams.loadPdf(data, options?): Result<PdfDocument>`
 
-Load a PDF from a `Uint8Array` without password. Encrypted PDFs without an
-open password load as well; otherwise fails with `PASSWORD_REQUIRED`.
+Load a PDF from a `Uint8Array`.
+
+Options:
+- `password` — the user or owner password qpdf opens the file with. Without
+  it, encrypted PDFs without an open password load as well; others fail with
+  `PASSWORD_REQUIRED`. A password that does not open the PDF fails with
+  `INVALID_PASSWORD`. Ignored for unencrypted PDFs.
 
 ### `QpdfImageStreams.loadPdfWithPassword(data, password): Result<PdfDocument>`
 
-Load a password-protected PDF with its user or owner password. Fails with
-`INVALID_PASSWORD` if the password does not open the PDF. The password is
-ignored for unencrypted PDFs.
+Deprecated since 0.5.0, frozen: same as `loadPdf(data, { password })`.
 
 ### `PdfDocument.getImages(options?): Result<ImageInfo[]>`
 
@@ -440,15 +443,32 @@ Works for any stream object, so soft masks and ICC profiles can be read the same
 way. Fails with `UNKNOWN` (never with partially decoded bytes) on damaged data,
 unknown filters, or more than one filter after the codec.
 
+### `PdfDocument.getStreamData(objId, generation, options?): Result<Uint8Array>`
+
+Data of any stream object with the filters of a qpdf decode level removed
+(`QPDFObjectHandle::getStreamData`). As in qpdf, the call fails when the data
+cannot be fully decoded at that level. For images, prefer `readImage`.
+
+Options:
+- `decodeLevel` (qpdf `--decode-level`; qpdf's default: `'generalized'`) —
+  `'none'` removes no filter (so only unfiltered streams succeed),
+  `'generalized'` general-purpose filters (Flate, LZW, ASCII85, ASCIIHex,
+  RunLength), `'specialized'` also lossless image filters, `'all'` also lossy
+  ones (DCT via libjpeg).
+
+### `PdfDocument.getRawStreamData(objId, generation): Result<Uint8Array>`
+
+The stream's data as stored: decrypted, no filter removed
+(`QPDFObjectHandle::getRawStreamData`).
+
 ### `PdfDocument.getImageStreamData(objId, generation): Result<Uint8Array>`
 
-Read decoded stream data: every filter the qpdf build can decode is applied
-(including JPEG via libjpeg); the call fails when the chain contains one it
-cannot. Frozen 0.1.0 route; prefer `readImage`.
+Deprecated since 0.5.0, frozen: same as
+`getStreamData(objId, generation, { decodeLevel: 'all' })`.
 
 ### `PdfDocument.getRawImageStreamData(objId, generation): Result<Uint8Array>`
 
-Read raw (compressed) image stream data.
+Deprecated since 0.5.0, frozen: same as `getRawStreamData(objId, generation)`.
 
 ### `PdfDocument.getPageCount(): Result<number>`
 
@@ -514,7 +534,7 @@ Metadata fields (all optional):
 - `colorSpace` — PDF color space name (e.g. `'DeviceRGB'`, `'DeviceGray'`), not empty
 - `filter` — PDF filter name (e.g. `'DCTDecode'` for JPEG, `'FlateDecode'` for zlib), not empty
 
-Both `filter` and `colorSpace` accept values with or without a leading `/` — the library normalizes automatically.
+Both `filter` and `colorSpace` accept values with or without a leading `/`; the wrapper adds it where missing.
 Other values (wrong type, `0`, empty names, out of range) fail with `INVALID_INPUT`.
 
 ### `PdfDocument.filterContent(options): Result<ContentFilterReport>`
@@ -577,15 +597,28 @@ Whether the loaded source PDF is encrypted (not the output of `writePdf`).
 
 Serialize the (possibly modified) PDF to a new `Uint8Array`.
 
-Options:
-- `preserveEncryption` (default `true`) — keep the encryption of the source PDF.
-  `false` writes an unencrypted PDF.
-- `compact` (default `false`, since 0.5.0) — compress every stream and pack
-  objects into object streams (PDF version at least 1.5). Without it, writing
-  behaves as in 0.4.0 (object streams of the source are kept, none are added).
+Options are qpdf's `QPDFWriter` settings by name; an option left out keeps
+qpdf's default:
+- `preserveEncryption` (`setPreserveEncryption`; default `true`) — keep the
+  encryption of the source PDF. `false` writes an unencrypted PDF.
+- `compressStreams` (`setCompressStreams`, qpdf `--compress-streams`; default
+  `true`) — compress streams that have no filter with `FlateDecode`.
+- `objectStreams` (`setObjectStreamMode`, qpdf `--object-streams`; default
+  `'preserve'`) — `'preserve'` keeps the object streams of the source,
+  `'disable'` writes none, `'generate'` packs objects into object streams (PDF
+  version at least 1.5).
 
-Like qpdf's default, writing renumbers objects and compresses previously
-unfiltered streams with `FlateDecode`; image pixel data is unchanged.
+Writing renumbers objects; image pixel data is unchanged.
+
+### Options at the wrapper boundary
+
+Settings reach the C++ wrapper as one options object per call, named as in
+qpdf, with exactly the keys the caller set: nothing is filled in on the way,
+so qpdf's own default applies to every option left out. The wrapper rejects
+keys and values it does not know. `test/unit/wrapper-boundary.test.ts`
+enforces this, keeps TypeScript and C++ on the same keys and values, and
+freezes the deprecated methods (`loadPdfWithPassword`, `getImageStreamData`,
+`getRawImageStreamData`): each only delegates to its replacement.
 
 ### `PdfDocument.close(): void`
 

@@ -222,6 +222,7 @@ describe('Published package (npm pack)', () => {
                 'dist/errors.js',
                 'dist/index.d.ts',
                 'dist/index.js',
+                'dist/options.js', // option keys at the wrapper boundary
                 'dist/qpdf-image-stream.js',
                 'dist/qpdf-image-stream.wasm',
                 'dist/types.d.ts',

@@ -22,7 +22,42 @@ keys make up a document part) stays inside; the API names intents.
 - `PdfDocument.removeDocumentParts(parts): Result<void>`: removes editor data
   (`/PieceInfo`), thumbnails, XMP metadata, logical structure and embedded
   files. Exported type `DocumentPart`.
-- `WriteOptions.compact`: compressed streams and object streams.
+- `writePdf` takes qpdf's `QPDFWriter` settings by name: `compressStreams`
+  (`setCompressStreams`) and `objectStreams` (`setObjectStreamMode`:
+  `'preserve'`, `'disable'`, `'generate'`), next to `preserveEncryption`. An
+  option left out keeps qpdf's default. Exported type `ObjectStreamMode`.
+- `QpdfImageStreams.loadPdf(data, { password })`: one load with qpdf's
+  password option. Exported type `LoadOptions`.
+- `PdfDocument.getStreamData(objId, generation, { decodeLevel })`:
+  `QPDFObjectHandle::getStreamData` at a qpdf decode level (`'none'`,
+  `'generalized'`, `'specialized'`, `'all'`; default `'generalized'`) for any
+  stream. Exported types `DecodeLevel`, `StreamDataOptions`.
+- `PdfDocument.getRawStreamData(objId, generation)`:
+  `QPDFObjectHandle::getRawStreamData`.
+- Exported type `ImagesOptions` (the options of `getImages`, unchanged).
+
+### Deprecated (frozen, unchanged behaviour)
+- `loadPdfWithPassword(data, password)`: same as `loadPdf(data, { password })`.
+- `getImageStreamData(objId, generation)`: same as
+  `getStreamData(objId, generation, { decodeLevel: 'all' })`.
+- `getRawImageStreamData(objId, generation)`: same as
+  `getRawStreamData(objId, generation)`.
+
+Each only delegates to its replacement; none has a wrapper method of its own.
+
+### Options at the wrapper boundary
+- Settings cross into the C++ wrapper as one options object per call, named as
+  in qpdf, with exactly the keys the caller set. No positional flags, no
+  placeholder values (`replaceImageStream` metadata used to send `0` and `''`
+  for "keep"), no defaults filled in on the way. The wrapper rejects unknown
+  keys and values (`invalid_argument`), also when the TypeScript layer is
+  bypassed.
+- `test/unit/wrapper-boundary.test.ts` enforces it: parameter types of the
+  public API, of `RawWrapper` and of the bound C++ methods; the same keys and
+  allowed values in TypeScript (`src/options.ts`) and C++; pass-through of
+  exactly the set keys (property test); the deprecated methods frozen
+  (list, signatures, delegation, same results). The real binary is checked in
+  `test/integration/wrapper-boundary.test.ts`.
 
 ### Contract of `filterContent`
 - All streams or none: `INVALID_INPUT` and the document unchanged when the

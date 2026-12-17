@@ -36,25 +36,33 @@ describe('Error codes', () => {
     }
 
     describe('loading', () => {
+        // loadPdf(data, { password }) and the deprecated loadPdfWithPassword(data, password)
+        // report a wrong password as INVALID_PASSWORD; without a password it is PASSWORD_REQUIRED.
+        const loadWith = {
+            loadPdf: () => qpdf.loadPdf(PDF),
+            'loadPdf+password': () => qpdf.loadPdf(PDF, { password: 'pw' }),
+            loadPdfWithPassword: () => qpdf.loadPdfWithPassword(PDF, 'pw'),
+        };
+
         it.each([
             ['password', 'loadPdf', 'PASSWORD_REQUIRED'],
+            ['password', 'loadPdf+password', 'INVALID_PASSWORD'],
             ['password', 'loadPdfWithPassword', 'INVALID_PASSWORD'],
             ['damaged_pdf', 'loadPdf', 'INVALID_INPUT'],
+            ['damaged_pdf', 'loadPdf+password', 'INVALID_INPUT'],
             ['damaged_pdf', 'loadPdfWithPassword', 'INVALID_INPUT'],
             ['invalid_argument', 'loadPdf', 'INVALID_INPUT'],
             ['disposed', 'loadPdf', 'DISPOSED'],
             ['unknown', 'loadPdf', 'UNKNOWN'],
+            ['unknown', 'loadPdf+password', 'UNKNOWN'],
             ['unknown', 'loadPdfWithPassword', 'UNKNOWN'],
             [undefined, 'loadPdf', 'UNKNOWN'],
+            ['some-future-kind', 'loadPdf+password', 'UNKNOWN'],
             ['some-future-kind', 'loadPdfWithPassword', 'UNKNOWN'],
         ] as const)('kind %s from %s maps to %s', (kind, method, code) => {
             setMock('loadPdf', () => rawError(kind));
-            setMock('loadPdfWithPassword', () => rawError(kind));
 
-            const result =
-                method === 'loadPdf' ? qpdf.loadPdf(PDF) : qpdf.loadPdfWithPassword(PDF, 'pw');
-
-            expect(result).toEqual({ ok: false, code, error: 'qpdf message' });
+            expect(loadWith[method]()).toEqual({ ok: false, code, error: 'qpdf message' });
         });
 
         it('uses the fallback message if the wrapper provides none', () => {
@@ -62,19 +70,23 @@ describe('Error codes', () => {
             expect(qpdf.loadPdf(PDF)).toEqual({ ok: false, code: 'UNKNOWN', error: 'Failed to load PDF' });
         });
 
-        it('maps exceptions to UNKNOWN with the exception message', () => {
-            setMock('loadPdfWithPassword', () => {
-                throw new Error('WASM trap');
-            });
-            expect(qpdf.loadPdfWithPassword(PDF, 'pw')).toEqual({
-                ok: false,
-                code: 'UNKNOWN',
-                error: 'WASM trap',
-            });
-        });
+        it.each(['loadPdf+password', 'loadPdfWithPassword'] as const)(
+            '%s maps exceptions to UNKNOWN with the exception message',
+            (method) => {
+                setMock('loadPdf', () => {
+                    throw new Error('WASM trap');
+                });
+                expect(loadWith[method]()).toEqual({
+                    ok: false,
+                    code: 'UNKNOWN',
+                    error: 'WASM trap',
+                });
+            }
+        );
 
         it.each([
             ['loadPdf', () => qpdf.loadPdf('x' as unknown as Uint8Array)],
+            ['loadPdf+password', () => qpdf.loadPdf([1] as unknown as Uint8Array, { password: 'pw' })],
             ['loadPdfWithPassword', () => qpdf.loadPdfWithPassword([1] as unknown as Uint8Array, 'pw')],
         ])('%s input validation returns INVALID_INPUT', (_name, call) => {
             expect(call()).toEqual({ ok: false, code: 'INVALID_INPUT', error: 'Input must be a Uint8Array' });
@@ -82,7 +94,7 @@ describe('Error codes', () => {
 
         it.each([undefined, null, 123, {}])('non-string password %s returns INVALID_INPUT', (password) => {
             let called = false;
-            setMock('loadPdfWithPassword', () => {
+            setMock('loadPdf', () => {
                 called = true;
                 return { success: true };
             });
@@ -90,6 +102,20 @@ describe('Error codes', () => {
                 ok: false,
                 code: 'INVALID_INPUT',
                 error: 'Password must be a string',
+            });
+            expect(called).toBe(false);
+        });
+
+        it.each([null, 123, {}])('loadPdf with non-string password %s returns INVALID_INPUT', (password) => {
+            let called = false;
+            setMock('loadPdf', () => {
+                called = true;
+                return { success: true };
+            });
+            expect(qpdf.loadPdf(PDF, { password: password as unknown as string })).toEqual({
+                ok: false,
+                code: 'INVALID_INPUT',
+                error: 'Invalid option: password must be a string',
             });
             expect(called).toBe(false);
         });
@@ -107,10 +133,11 @@ describe('Error codes', () => {
 
     describe('document operations', () => {
         // Wrapper-backed operations with valid arguments (from the shared API list)
+        // Deprecated methods are backed by their replacement's raw method.
         const operations: Array<[string, MockKey, (doc: PdfDocument) => unknown]> =
-            WRAPPER_BACKED_OPERATIONS.map((name) => {
+            WRAPPER_BACKED_OPERATIONS.map(({ name, raw }) => {
                 const operation = DOCUMENT_OPERATIONS[name];
-                return [name, name as MockKey, (doc) => operation.call(doc, operation.validArgs)];
+                return [name, raw as MockKey, (doc) => operation.call(doc, operation.validArgs)];
             });
 
         const kindToCode = [
@@ -151,6 +178,13 @@ describe('Error codes', () => {
         });
 
         it.each([
+            ['getStreamData', (doc: PdfDocument) => doc.getStreamData(-1, 0), 'Invalid object ID'],
+            ['getStreamData', (doc: PdfDocument) => doc.getStreamData(1, 0.5), 'Invalid generation number'],
+            [
+                'getStreamData',
+                (doc: PdfDocument) => doc.getStreamData(1, 0, { decodeLevel: 'full' as never }),
+                'Invalid option: decodeLevel must be one of none, generalized, specialized, all',
+            ],
             ['getImageStreamData', (doc: PdfDocument) => doc.getImageStreamData(-1, 0), 'Invalid object ID'],
             ['getImageStreamData', (doc: PdfDocument) => doc.getImageStreamData(2 ** 31, 0), 'Invalid object ID'],
             ['getRawImageStreamData', (doc: PdfDocument) => doc.getRawImageStreamData(1, 2 ** 31), 'Invalid generation number'],
@@ -178,11 +212,14 @@ describe('Error codes', () => {
             return calls;
         }
 
-        it('frees the wrapper when loading fails (e.g. wrong password retries)', () => {
+        it.each([
+            ['loadPdf', () => qpdf.loadPdf(PDF, { password: 'wrong' })],
+            ['loadPdfWithPassword', () => qpdf.loadPdfWithPassword(PDF, 'wrong')],
+        ])('%s frees the wrapper when loading fails (e.g. wrong password retries)', (_name, load) => {
             const calls = recordLifecycle();
-            setMock('loadPdfWithPassword', () => rawError('password'));
+            setMock('loadPdf', () => rawError('password'));
 
-            qpdf.loadPdfWithPassword(PDF, 'wrong');
+            load();
 
             expect(calls).toEqual(['close', 'delete']);
         });
@@ -219,19 +256,20 @@ describe('writePdf options and isEncrypted', () => {
         doc = loaded.value;
     });
 
+    // An absent option reaches the wrapper as an absent key: qpdf's default applies there.
     it.each([
-        ['no options', undefined, true],
-        ['empty options', {}, true],
-        ['preserveEncryption: true', { preserveEncryption: true }, true],
-        ['preserveEncryption: false', { preserveEncryption: false }, false],
-    ])('writePdf with %s passes preserveEncryption=%s', (_label, options, expected) => {
+        ['no options', undefined, {}],
+        ['empty options', {}, {}],
+        ['preserveEncryption: true', { preserveEncryption: true }, { preserveEncryption: true }],
+        ['preserveEncryption: false', { preserveEncryption: false }, { preserveEncryption: false }],
+    ])('writePdf with %s passes %j', (_label, options, expected) => {
         let received: unknown;
         setMock('writePdf', (preserve) => {
             received = preserve;
             return new Uint8Array([1, 2, 3]);
         });
         expect(doc.writePdf(options)).toEqual({ ok: true, value: new Uint8Array([1, 2, 3]) });
-        expect(received).toBe(expected);
+        expect(received).toStrictEqual(expected);
     });
 
     it.each([
@@ -264,7 +302,7 @@ describe('Error contract consistency', () => {
 
     it('maps every wrapper error kind to a public code in every context', () => {
         for (const kind of RAW_ERROR_KINDS) {
-            for (const context of ['loadPdf', 'loadPdfWithPassword', 'document'] as const) {
+            for (const context of ['load', 'loadWithPassword', 'document'] as const) {
                 expect(ERROR_CODES).toContain(errorCodeOf(kind, context));
             }
         }

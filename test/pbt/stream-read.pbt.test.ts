@@ -20,22 +20,29 @@ import { mockWasm } from '../__mocks__/qpdf-image-stream.js';
 const validObjId = fc.integer({ min: 1, max: 10000 });
 const validGeneration = fc.integer({ min: 0, max: 100 });
 
+/** getStreamData mock for decode level all (the level getImageStreamData stands for). */
+function decodedAtAll(decoded: Uint8Array) {
+    return (_objId: number, _gen: number, options: { decodeLevel?: string }) => {
+        if (options.decodeLevel === 'all') return decoded;
+        throw new Error(`unexpected decode level ${options.decodeLevel}`);
+    };
+}
+
 describe('Property: Image Stream Read Round Trip', () => {
     beforeEach(() => {
         // Reset mocks
         mockWasm.loadPdf = null;
-        mockWasm.loadPdfWithPassword = null;
         mockWasm.getImages = null;
-        mockWasm.getImageStreamData = null;
-        mockWasm.getRawImageStreamData = null;
+        mockWasm.getStreamData = null;
+        mockWasm.getRawStreamData = null;
         mockWasm.replaceImageStream = null;
         mockWasm.writePdf = null;
         mockWasm.close = null;
         mockWasm.getPageCount = null;
 
         // Configure mocks to return known data for stream reads
-        mockWasm.getImageStreamData = () => new Uint8Array([10, 20, 30, 40]);
-        mockWasm.getRawImageStreamData = () => new Uint8Array([50, 60, 70, 80]);
+        mockWasm.getStreamData = decodedAtAll(new Uint8Array([10, 20, 30, 40]));
+        mockWasm.getRawStreamData = () => new Uint8Array([50, 60, 70, 80]);
     });
 
     it('getImageStreamData returns { ok: true, value: Uint8Array } for any valid objId and generation', async () => {
@@ -98,7 +105,7 @@ describe('Property: Image Stream Read Round Trip', () => {
             fc.property(validObjId, validGeneration, (objId, gen) => {
                 // Capture the exact array the mock will return
                 const mockDecodedData = new Uint8Array([10, 20, 30, 40]);
-                mockWasm.getImageStreamData = () => mockDecodedData;
+                mockWasm.getStreamData = decodedAtAll(mockDecodedData);
 
                 const decodedResult = doc.getImageStreamData(objId, gen);
                 expect(decodedResult.ok).toBe(true);
@@ -111,7 +118,7 @@ describe('Property: Image Stream Read Round Trip', () => {
 
                 // Capture the exact array the mock will return for raw
                 const mockRawData = new Uint8Array([50, 60, 70, 80]);
-                mockWasm.getRawImageStreamData = () => mockRawData;
+                mockWasm.getRawStreamData = () => mockRawData;
 
                 const rawResult = doc.getRawImageStreamData(objId, gen);
                 expect(rawResult.ok).toBe(true);

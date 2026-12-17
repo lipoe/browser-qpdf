@@ -1,6 +1,6 @@
 /**
  * Unit tests for filterContent, removeUnreferencedResources,
- * removeDocumentParts and writePdf({ compact }) against the mocked WASM
+ * removeDocumentParts and the writePdf writer options against the mocked WASM
  * module: validation, the wire format to the C++ wrapper and result mapping.
  * What the filter keeps is tested against the real binary
  * (test/integration/content-filter.test.ts).
@@ -19,16 +19,16 @@ async function openDocument(): Promise<PdfDocument> {
 describe('filterContent', () => {
     beforeEach(() => resetMockWasm());
 
-    it('passes the preset name to the wrapper and returns its report', async () => {
+    it('passes the preset as options to the wrapper and returns its report', async () => {
         const calls: unknown[] = [];
         const report = { pageStreams: 3, formStreams: 1, operatorsKept: 10, operatorsRemoved: 4 };
-        mockWasm.filterContent = (preset: unknown) => {
-            calls.push(preset);
+        mockWasm.filterContent = (options: unknown) => {
+            calls.push(options);
             return report;
         };
         const doc = await openDocument();
         expect(doc.filterContent({ preset: 'text' })).toEqual({ ok: true, value: report });
-        expect(calls).toEqual(['text']);
+        expect(calls).toStrictEqual([{ preset: 'text' }]);
     });
 
     it.each([
@@ -113,32 +113,41 @@ describe('removeDocumentParts', () => {
     );
 });
 
-describe('writePdf({ compact })', () => {
+describe('writePdf writer options (qpdf QPDFWriter settings)', () => {
     beforeEach(() => resetMockWasm());
 
-    it('passes compact to the wrapper, false by default', async () => {
-        const calls: unknown[][] = [];
-        mockWasm.writePdf = (preserveEncryption: unknown, compact: unknown) => {
-            calls.push([preserveEncryption, compact]);
+    it('passes exactly the given settings to the wrapper; an absent one leaves qpdf at its default', async () => {
+        const calls: unknown[] = [];
+        mockWasm.writePdf = (options: unknown) => {
+            calls.push(options);
             return new Uint8Array([1]);
         };
         const doc = await openDocument();
         doc.writePdf();
-        doc.writePdf({ compact: true });
-        doc.writePdf({ preserveEncryption: false, compact: false });
-        expect(calls).toEqual([
-            [true, false],
-            [true, true],
-            [false, false],
+        doc.writePdf({ compressStreams: false });
+        doc.writePdf({ objectStreams: 'generate' });
+        doc.writePdf({ preserveEncryption: false, compressStreams: true, objectStreams: 'disable' });
+        expect(calls).toStrictEqual([
+            {},
+            { compressStreams: false },
+            { objectStreams: 'generate' },
+            { preserveEncryption: false, compressStreams: true, objectStreams: 'disable' },
         ]);
     });
 
-    it('rejects a compact option that is not a boolean', async () => {
+    it.each([
+        [{ compressStreams: 1 }, 'Invalid option: compressStreams must be a boolean'],
+        [{ compressStreams: 'true' }, 'Invalid option: compressStreams must be a boolean'],
+        [{ objectStreams: 'compact' }, 'Invalid option: objectStreams must be one of preserve, disable, generate'],
+        [{ objectStreams: true }, 'Invalid option: objectStreams must be one of preserve, disable, generate'],
+    ])('rejects %j without calling the wrapper', async (options, error) => {
+        let called = false;
+        mockWasm.writePdf = () => {
+            called = true;
+            return new Uint8Array([1]);
+        };
         const doc = await openDocument();
-        expect(doc.writePdf({ compact: 1 as never })).toEqual({
-            ok: false,
-            code: 'INVALID_INPUT',
-            error: 'Invalid option: compact must be a boolean',
-        });
+        expect(doc.writePdf(options as never)).toEqual({ ok: false, code: 'INVALID_INPUT', error });
+        expect(called).toBe(false);
     });
 });

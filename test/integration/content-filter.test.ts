@@ -1,6 +1,6 @@
 /**
  * filterContent, removeUnreferencedResources, removeDocumentParts and
- * writePdf({ compact }) against the real WASM binary (Node).
+ * the writePdf writer options against the real WASM binary (Node).
  *
  * content-filter.pdf is described in test/fixtures/generate-fixtures.mjs
  * (generateContentFilter). The filtered content is compared exactly: the
@@ -119,8 +119,7 @@ describe('filterContent (real WASM, Node)', () => {
         doc = unwrap(api.loadPdf(loadFixture(name)));
         return doc;
     };
-    const write = (target: PdfDocument, compact = false) =>
-        unwrap(target.writePdf({ preserveEncryption: false, compact }));
+    const write = (target: PdfDocument) => unwrap(target.writePdf({ preserveEncryption: false }));
 
     it("preset 'text' reports every page, each drawn form once, and the operators kept and removed", () => {
         expect(unwrap(open().filterContent({ preset: 'text' }))).toEqual({
@@ -237,7 +236,7 @@ describe('filterContent (real WASM, Node)', () => {
     it('the wrapper itself rejects an unknown preset as invalid_argument', async () => {
         const raw = await withRawWrapper((wrapper) => {
             wrapper.loadPdf(loadFixture('content-filter.pdf'));
-            return wrapper.filterContent('image');
+            return wrapper.filterContent({ preset: 'image' });
         });
         expect(raw).toEqual({
             success: false,
@@ -328,7 +327,7 @@ describe('removeDocumentParts (real WASM, Node)', () => {
         const raw = await withRawWrapper((wrapper) => {
             wrapper.loadPdf(loadFixture('content-filter.pdf'));
             const result = wrapper.removeDocumentParts(['metadata', 'bogus']);
-            const written = Buffer.from(wrapper.writePdf(false, false) as Uint8Array).toString('latin1');
+            const written = Buffer.from(wrapper.writePdf({ preserveEncryption: false }) as Uint8Array).toString('latin1');
             return { result, keepsMetadata: written.includes('/Metadata') };
         });
         expect(raw).toEqual({
@@ -338,55 +337,76 @@ describe('removeDocumentParts (real WASM, Node)', () => {
     });
 });
 
-describe('writePdf({ compact }) (real WASM, Node)', () => {
+describe('writePdf writer options (real WASM, Node)', () => {
     let api: QpdfImageStreams;
 
     beforeAll(async () => {
         api = await createQpdfImageStreams();
     });
 
-    it('writes object streams and is smaller; content and pages are unchanged', () => {
+    const latin1 = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1');
+
+    it("objectStreams 'generate' writes object streams and is smaller; content and pages are unchanged", () => {
         const doc = unwrap(api.loadPdf(loadFixture('content-filter.pdf')));
         const plain = unwrap(doc.writePdf({ preserveEncryption: false }));
-        const compact = unwrap(doc.writePdf({ preserveEncryption: false, compact: true }));
-        expect(Buffer.from(plain).toString('latin1')).not.toContain('/ObjStm');
-        expect(Buffer.from(compact).toString('latin1')).toContain('/ObjStm');
-        expect(compact.length).toBeLessThan(plain.length);
+        const generated = unwrap(doc.writePdf({ preserveEncryption: false, objectStreams: 'generate' }));
+        expect(latin1(plain)).not.toContain('/ObjStm');
+        expect(latin1(generated)).toContain('/ObjStm');
+        expect(generated.length).toBeLessThan(plain.length);
 
-        // Same content: filtering the compact file finds the same operators as filtering the original.
-        // (Written again, a file with object streams keeps them: qpdf's default, as in 0.4.0.)
-        const reloaded = unwrap(api.loadPdf(compact));
+        // Same content: filtering the written file finds the same operators as filtering the original.
+        const reloaded = unwrap(api.loadPdf(generated));
         expect(unwrap(reloaded.getPageCount())).toBe(2);
         expect(unwrap(reloaded.filterContent({ preset: 'text' }))).toEqual(unwrap(doc.filterContent({ preset: 'text' })));
         reloaded.close();
         doc.close();
     });
 
-    it('compact: false and no option write as 0.4.0: a file without object streams gets none', () => {
+    it("without objectStreams qpdf's default applies (preserve): none stay none, existing ones stay", () => {
         const doc = unwrap(api.loadPdf(loadFixture('content-filter.pdf')));
-        for (const options of [{}, { compact: false }, undefined]) {
-            expect(Buffer.from(unwrap(doc.writePdf(options))).toString('latin1')).not.toContain('/ObjStm');
+        for (const options of [{}, undefined, { objectStreams: 'preserve' as const }]) {
+            expect(latin1(unwrap(doc.writePdf(options)))).not.toContain('/ObjStm');
         }
+        const withObjectStreams = unwrap(api.loadPdf(unwrap(doc.writePdf({ objectStreams: 'generate' }))));
+        expect(latin1(unwrap(withObjectStreams.writePdf()))).toContain('/ObjStm');
+        expect(latin1(unwrap(withObjectStreams.writePdf({ objectStreams: 'preserve' })))).toContain('/ObjStm');
+        expect(latin1(unwrap(withObjectStreams.writePdf({ objectStreams: 'disable' })))).not.toContain('/ObjStm');
+        withObjectStreams.close();
         doc.close();
     });
 
-    it('validates the option', () => {
+    it("compressStreams false leaves uncompressed streams uncompressed; qpdf's default compresses them", () => {
         const doc = unwrap(api.loadPdf(loadFixture('content-filter.pdf')));
-        expect(doc.writePdf({ compact: 'yes' as never })).toEqual({
+        const flateStreams = (bytes: Uint8Array) => latin1(bytes).split('/FlateDecode').length - 1;
+        const byDefault = unwrap(doc.writePdf());
+        const uncompressed = unwrap(doc.writePdf({ compressStreams: false }));
+        expect(flateStreams(uncompressed)).toBeLessThan(flateStreams(byDefault));
+        expect(unwrap(doc.writePdf({ compressStreams: true }))).toEqual(byDefault);
+        doc.close();
+    });
+
+    it('validates the options in the TypeScript layer', () => {
+        const doc = unwrap(api.loadPdf(loadFixture('content-filter.pdf')));
+        expect(doc.writePdf({ objectStreams: 'compact' as never })).toEqual({
             ok: false,
             code: 'INVALID_INPUT',
-            error: 'Invalid option: compact must be a boolean',
+            error: 'Invalid option: objectStreams must be one of preserve, disable, generate',
+        });
+        expect(doc.writePdf({ compressStreams: 'yes' as never })).toEqual({
+            ok: false,
+            code: 'INVALID_INPUT',
+            error: 'Invalid option: compressStreams must be a boolean',
         });
         doc.close();
     });
 
-    it('filter, cleanup and compact writing together: the result reloads with the same text content', () => {
+    it('filter, cleanup and writing with object streams together: the result reloads with the same text content', () => {
         const doc = unwrap(api.loadPdf(loadFixture('content-filter.pdf')));
-        const original = unwrap(doc.writePdf({ preserveEncryption: false, compact: true }));
+        const original = unwrap(doc.writePdf({ preserveEncryption: false, objectStreams: 'generate' }));
         unwrap(doc.filterContent({ preset: 'text' }));
         unwrap(doc.removeUnreferencedResources());
         unwrap(doc.removeDocumentParts(['editorData', 'thumbnails', 'metadata', 'structure', 'embeddedFiles']));
-        const reduced = unwrap(doc.writePdf({ preserveEncryption: false, compact: true }));
+        const reduced = unwrap(doc.writePdf({ preserveEncryption: false, objectStreams: 'generate' }));
         expect(reduced.length).toBeLessThan(original.length);
         // The reduced file holds exactly the filtered content: filtering it again removes nothing.
         const reloaded = unwrap(api.loadPdf(reduced));

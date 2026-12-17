@@ -17,6 +17,17 @@ import type { PdfDocument, QpdfImageStreams } from '../../src/types.js';
  * Requirements covered: 3.1, 3.2, 3.3, 3.4, 3.6, 3.7, 4.1, 4.2, 4.3
  */
 
+/**
+ * A getStreamData mock for the deprecated getImageStreamData: it delegates
+ * to getStreamData with decode level all.
+ */
+function decodedAt<T>(level: 'all', read: (objId: number, gen: number) => T) {
+    return (objId: number, gen: number, options: unknown): T => {
+        expect(options).toStrictEqual({ decodeLevel: level });
+        return read(objId, gen);
+    };
+}
+
 describe('Image Enumeration and Stream Reading', () => {
     let api: QpdfImageStreams;
     let doc: PdfDocument;
@@ -24,10 +35,9 @@ describe('Image Enumeration and Stream Reading', () => {
     beforeEach(async () => {
         // Reset all mock functions
         mockWasm.loadPdf = null;
-        mockWasm.loadPdfWithPassword = null;
         mockWasm.getImages = null;
-        mockWasm.getImageStreamData = null;
-        mockWasm.getRawImageStreamData = null;
+        mockWasm.getStreamData = null;
+        mockWasm.getRawStreamData = null;
         mockWasm.replaceImageStream = null;
         mockWasm.writePdf = null;
         mockWasm.close = null;
@@ -133,16 +143,16 @@ describe('Image Enumeration and Stream Reading', () => {
             expect(result.value).toHaveLength(0);
         });
 
-        it('passes recursive=false by default (Req 3.4)', () => {
-            let receivedRecursive: boolean | undefined;
-            mockWasm.getImages = (recursive: boolean) => {
-                receivedRecursive = recursive;
+        it('passes no recursive key by default, so the wrapper default (pages only) applies (Req 3.4)', () => {
+            let receivedOptions: unknown;
+            mockWasm.getImages = (options: unknown) => {
+                receivedOptions = options;
                 return [];
             };
 
             doc.getImages();
 
-            expect(receivedRecursive).toBe(false);
+            expect(receivedOptions).toStrictEqual({});
         });
 
         it('passes recursive=true when specified and finds nested images (Req 3.4)', () => {
@@ -173,8 +183,8 @@ describe('Image Enumeration and Stream Reading', () => {
                 },
             ];
 
-            mockWasm.getImages = (recursive: boolean) => {
-                return recursive ? allImages : pageImages;
+            mockWasm.getImages = (options: { recursive?: boolean }) => {
+                return options.recursive ? allImages : pageImages;
             };
 
             const nonRecursive = doc.getImages({ recursive: false });
@@ -288,7 +298,7 @@ describe('Image Enumeration and Stream Reading', () => {
             const decodedPixels = new Uint8Array([
                 255, 0, 0, 0, 255, 0, 0, 0, 255, 128, 128, 128,
             ]);
-            mockWasm.getImageStreamData = () => decodedPixels;
+            mockWasm.getStreamData = decodedAt('all', () => decodedPixels);
 
             const result = doc.getImageStreamData(5, 0);
 
@@ -301,7 +311,7 @@ describe('Image Enumeration and Stream Reading', () => {
 
         it('copies data into a new Uint8Array (not a view) (Req 4.5, 10.2)', () => {
             const wasmBuffer = new Uint8Array([1, 2, 3, 4, 5]);
-            mockWasm.getImageStreamData = () => wasmBuffer;
+            mockWasm.getStreamData = decodedAt('all', () => wasmBuffer);
 
             const result = doc.getImageStreamData(5, 0);
 
@@ -318,10 +328,10 @@ describe('Image Enumeration and Stream Reading', () => {
         });
 
         it('returns error for non-existent object ID (Req 4.3)', () => {
-            mockWasm.getImageStreamData = () => ({
+            mockWasm.getStreamData = decodedAt('all', () => ({
                 success: false,
                 error: 'Object not found: 999 0',
-            });
+            }));
 
             const result = doc.getImageStreamData(999, 0);
 
@@ -373,9 +383,9 @@ describe('Image Enumeration and Stream Reading', () => {
         });
 
         it('handles WASM exception gracefully', () => {
-            mockWasm.getImageStreamData = () => {
+            mockWasm.getStreamData = decodedAt('all', () => {
                 throw new Error('Filter decode failure: unsupported JBIG2');
-            };
+            });
 
             const result = doc.getImageStreamData(5, 0);
 
@@ -395,7 +405,7 @@ describe('Image Enumeration and Stream Reading', () => {
             const rawJpegData = new Uint8Array([
                 0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46,
             ]);
-            mockWasm.getRawImageStreamData = () => rawJpegData;
+            mockWasm.getRawStreamData = () => rawJpegData;
 
             const result = doc.getRawImageStreamData(5, 0);
 
@@ -410,7 +420,7 @@ describe('Image Enumeration and Stream Reading', () => {
 
         it('copies data into a new Uint8Array (not a view) (Req 4.5, 10.2)', () => {
             const wasmBuffer = new Uint8Array([10, 20, 30, 40]);
-            mockWasm.getRawImageStreamData = () => wasmBuffer;
+            mockWasm.getRawStreamData = () => wasmBuffer;
 
             const result = doc.getRawImageStreamData(5, 0);
 
@@ -427,7 +437,7 @@ describe('Image Enumeration and Stream Reading', () => {
         });
 
         it('returns error for non-existent object ID (Req 4.3)', () => {
-            mockWasm.getRawImageStreamData = () => ({
+            mockWasm.getRawStreamData = () => ({
                 success: false,
                 error: 'Object not found: 500 0',
             });
@@ -474,7 +484,7 @@ describe('Image Enumeration and Stream Reading', () => {
         });
 
         it('handles WASM exception gracefully', () => {
-            mockWasm.getRawImageStreamData = () => {
+            mockWasm.getRawStreamData = () => {
                 throw new Error('Stream data read failed');
             };
 
@@ -493,10 +503,10 @@ describe('Image Enumeration and Stream Reading', () => {
     describe('Edge Cases', () => {
         it('allows objId=0 and generation=0 as valid values', () => {
             let calledWith: { objId: number; gen: number } | null = null;
-            mockWasm.getImageStreamData = (objId: number, gen: number) => {
+            mockWasm.getStreamData = decodedAt('all', (objId: number, gen: number) => {
                 calledWith = { objId, gen };
                 return new Uint8Array([1, 2, 3]);
-            };
+            });
 
             const result = doc.getImageStreamData(0, 0);
 
@@ -509,7 +519,7 @@ describe('Image Enumeration and Stream Reading', () => {
             const largeData = new Uint8Array(50_331_648);
             largeData[0] = 42;
             largeData[50_331_647] = 99;
-            mockWasm.getImageStreamData = () => largeData;
+            mockWasm.getStreamData = decodedAt('all', () => largeData);
 
             const result = doc.getImageStreamData(5, 0);
 
@@ -520,28 +530,28 @@ describe('Image Enumeration and Stream Reading', () => {
             expect(result.value[50_331_647]).toBe(99);
         });
 
-        it('getImages without options uses default recursive=false', () => {
-            let receivedRecursive: boolean | undefined;
-            mockWasm.getImages = (recursive: boolean) => {
-                receivedRecursive = recursive;
+        it('getImages without options passes no recursive key (wrapper default: false)', () => {
+            let receivedOptions: unknown;
+            mockWasm.getImages = (options: unknown) => {
+                receivedOptions = options;
                 return [];
             };
 
             doc.getImages(); // No options at all
 
-            expect(receivedRecursive).toBe(false);
+            expect(receivedOptions).toStrictEqual({});
         });
 
-        it('getImages with empty options object uses default recursive=false', () => {
-            let receivedRecursive: boolean | undefined;
-            mockWasm.getImages = (recursive: boolean) => {
-                receivedRecursive = recursive;
+        it('getImages with empty options object passes no recursive key (wrapper default: false)', () => {
+            let receivedOptions: unknown;
+            mockWasm.getImages = (options: unknown) => {
+                receivedOptions = options;
                 return [];
             };
 
             doc.getImages({}); // Empty options
 
-            expect(receivedRecursive).toBe(false);
+            expect(receivedOptions).toStrictEqual({});
         });
     });
 });
