@@ -183,7 +183,7 @@ describe('Error codes', () => {
             [
                 'getStreamData',
                 (doc: PdfDocument) => doc.getStreamData(1, 0, { decodeLevel: 'full' as never }),
-                'Invalid option: decodeLevel must be one of none, generalized, specialized, all',
+                'Invalid option: decodeLevel must be one of generalized, specialized, all',
             ],
             ['getImageStreamData', (doc: PdfDocument) => doc.getImageStreamData(-1, 0), 'Invalid object ID'],
             ['getImageStreamData', (doc: PdfDocument) => doc.getImageStreamData(2 ** 31, 0), 'Invalid object ID'],

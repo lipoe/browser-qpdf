@@ -252,7 +252,7 @@ static std::vector<std::string> const CONTENT_FILTER_OPTION_KEYS = {"preset"};
 // qpdf_stream_decode_level_e and qpdf_object_stream_e, by the names of
 // qpdf's command line (--decode-level, --object-streams).
 static Choices<qpdf_stream_decode_level_e> const DECODE_LEVELS = {
-    {"none", qpdf_dl_none}, {"generalized", qpdf_dl_generalized}, {"specialized", qpdf_dl_specialized}, {"all", qpdf_dl_all}};
+    {"generalized", qpdf_dl_generalized}, {"specialized", qpdf_dl_specialized}, {"all", qpdf_dl_all}};
 static Choices<qpdf_object_stream_e> const OBJECT_STREAM_MODES = {
     {"preserve", qpdf_o_preserve}, {"disable", qpdf_o_disable}, {"generate", qpdf_o_generate}};
 
@@ -1937,9 +1937,9 @@ public:
      * Stream data of any stream object (QPDFObjectHandle::getStreamData).
      * Options (GET_STREAM_DATA_OPTION_KEYS): decodeLevel, one of
      * DECODE_LEVELS; absent means qpdf's default (generalized). Fails, as in
-     * qpdf, when the data cannot be fully decoded at that level (at level
-     * none: every stream, as qpdf filters nothing); getRawStreamData reads
-     * the stored bytes. Returns a typed_memory_view.
+     * qpdf, when the data cannot be fully decoded at that level. qpdf's level
+     * none is not offered: getStreamData fails there for every stream;
+     * getRawStreamData reads the stored bytes. Returns a typed_memory_view.
      */
     val getStreamData(int objId, int generation, val options) {
         return withDocument([&]() {

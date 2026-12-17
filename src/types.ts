@@ -276,12 +276,13 @@ export interface WriteOptions {
 
 /**
  * Decode levels of qpdf (qpdf_stream_decode_level_e, command line
- * `--decode-level`): the filters qpdf may remove. `none` removes none,
- * `generalized` general-purpose filters (Flate, LZW, ASCII85,
- * ASCIIHex), `specialized` also lossless specialized ones (RunLength),
- * `all` also lossy ones (DCT).
+ * `--decode-level`): the filters qpdf may remove. `generalized`
+ * general-purpose filters (Flate, LZW, ASCII85, ASCIIHex), `specialized`
+ * also lossless specialized ones (RunLength), `all` also lossy ones (DCT).
+ * qpdf's `none` is not offered: getStreamData fails there for every stream;
+ * getRawStreamData() returns the stored bytes.
  */
-export type DecodeLevel = 'none' | 'generalized' | 'specialized' | 'all';
+export type DecodeLevel = 'generalized' | 'specialized' | 'all';
 
 /** Options for PdfDocument.getStreamData(). */
 export interface StreamDataOptions {
@@ -374,8 +375,7 @@ export interface PdfDocument {
      * Data of any stream object at a qpdf decode level
      * (QPDFObjectHandle::getStreamData). As in qpdf, it fails when the data
      * cannot be fully decoded at that level: a filter above the level or one
-     * the qpdf build lacks. At `none` qpdf filters nothing, so the call fails
-     * for every stream, also an unfiltered one. For the stored bytes
+     * the qpdf build lacks. For the stored bytes
      * use getRawStreamData(); for images, readImage() reports the stored
      * encoding.
      */

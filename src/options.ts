@@ -56,7 +56,7 @@ function allValuesOf<T extends string>() {
  * src/wrapper.cpp).
  */
 export const OPTION_VALUES = {
-    decodeLevel: allValuesOf<DecodeLevel>()(['none', 'generalized', 'specialized', 'all']),
+    decodeLevel: allValuesOf<DecodeLevel>()(['generalized', 'specialized', 'all']),
     objectStreams: allValuesOf<ObjectStreamMode>()(['preserve', 'disable', 'generate']),
     preset: allValuesOf<ContentFilterPreset>()(['text']),
 } as const;

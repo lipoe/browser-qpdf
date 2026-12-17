@@ -451,11 +451,11 @@ cannot be fully decoded at that level. For images, prefer `readImage`.
 
 Options:
 - `decodeLevel` (qpdf `--decode-level`; qpdf's default: `'generalized'`) —
-  `'none'` removes no filter; qpdf's `getStreamData` then fails for every
-  stream, also an unfiltered one (use `getRawStreamData` for the stored bytes),
   `'generalized'` general-purpose filters (Flate, LZW, ASCII85, ASCIIHex),
   `'specialized'` also lossless specialized ones (RunLength), `'all'` also
-  lossy ones (DCT via libjpeg).
+  lossy ones (DCT via libjpeg). qpdf's level `none` is not offered: qpdf's
+  `getStreamData` fails there for every stream. For the stored bytes use
+  `getRawStreamData`.
 
 ### `PdfDocument.getRawStreamData(objId, generation): Result<Uint8Array>`
 

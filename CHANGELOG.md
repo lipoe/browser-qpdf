@@ -29,10 +29,11 @@ keys make up a document part) stays inside; the API names intents.
 - `QpdfImageStreams.loadPdf(data, { password })`: one load with qpdf's
   password option. Exported type `LoadOptions`.
 - `PdfDocument.getStreamData(objId, generation, { decodeLevel })`:
-  `QPDFObjectHandle::getStreamData` at a qpdf decode level (`'none'`,
-  `'generalized'`, `'specialized'`, `'all'`; default `'generalized'`) for any
-  stream. As in qpdf, it fails at `'none'` for every stream. Exported types
-  `DecodeLevel`, `StreamDataOptions`.
+  `QPDFObjectHandle::getStreamData` at a qpdf decode level (`'generalized'`,
+  `'specialized'`, `'all'`; default `'generalized'`) for any stream. qpdf's
+  level `none` is not offered: `getStreamData` fails there for every stream;
+  `getRawStreamData` returns the stored bytes. Exported types `DecodeLevel`,
+  `StreamDataOptions`.
 - `PdfDocument.getRawStreamData(objId, generation)`:
   `QPDFObjectHandle::getRawStreamData`.
 - Exported type `ImagesOptions` (the options of `getImages`, unchanged).
